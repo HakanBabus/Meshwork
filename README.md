@@ -209,6 +209,7 @@ Design decisions, in depth: [ARCHITECTURE.md](ARCHITECTURE.md).
 - [ARCHITECTURE.md](ARCHITECTURE.md) — why it's built this way
 - [docs/MCP_SETUP.md](docs/MCP_SETUP.md) — connect Claude Code, Cursor, Antigravity, Windsurf…
 - [skills/meshwork/SKILL.md](skills/meshwork/SKILL.md) — the complete agent skill & API reference
+- [Modeling agent guidelines](agents-repo.md) — research, craftsmanship, and visual verification
 - `uv run meshwork docs all` — the same reference, from the CLI
 
 <div align="center">

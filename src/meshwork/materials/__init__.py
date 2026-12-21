@@ -1,0 +1,50 @@
+"""Procedural PBR material library and TextureCanvas."""
+
+from .canvas import TextureCanvas, make_football_pitch_material, make_led_ribbon_material, make_scoreboard_material
+from .pbr import (
+    Material,
+    mat_bark,
+    mat_carbon_fiber,
+    mat_emissive,
+    mat_foliage,
+    mat_forged_steel,
+    mat_from_textures,
+    mat_glass,
+    mat_leather,
+    mat_metal,
+    mat_paint,
+    mat_rubber,
+    mat_solid,
+    mat_stone,
+    mat_string,
+    mat_terrain_biome,
+    mat_water,
+    mat_wood,
+)
+from .procedural import synthesize_pbr_maps
+
+__all__ = [
+    "Material",
+    "TextureCanvas",
+    "make_football_pitch_material",
+    "make_led_ribbon_material",
+    "make_scoreboard_material",
+    "mat_bark",
+    "mat_carbon_fiber",
+    "mat_emissive",
+    "mat_foliage",
+    "mat_forged_steel",
+    "mat_from_textures",
+    "mat_glass",
+    "mat_leather",
+    "mat_metal",
+    "mat_paint",
+    "mat_rubber",
+    "mat_solid",
+    "mat_stone",
+    "mat_string",
+    "mat_terrain_biome",
+    "mat_water",
+    "mat_wood",
+    "synthesize_pbr_maps",
+]

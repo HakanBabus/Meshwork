@@ -1,0 +1,17 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Generated renders, viewers & exported meshes
+output/
+
+# Local development & agent handoff notes
+STATE.md
+AGENTS.md

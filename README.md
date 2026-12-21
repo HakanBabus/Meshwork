@@ -18,6 +18,8 @@
 
 <sub><b>Aether Arena</b> · 216 × 178 × 56 m · 7,149,496 faces · 12,904 individually colored seats · 28 roof trusses · 2048px FIFA pitch — one Python script, one GPU draw call for the seats.</sub>
 
+<sub>💬 <b>Prompt:</b> <i>"Build a UEFA-grade football stadium with twin mega-arches, a regulation FIFA pitch, colored seating tiers, floodlights and Jumbotrons. Show it at night."</i></sub>
+
 </div>
 
 ---
@@ -89,12 +91,12 @@ Every model below is **one script in [`examples/`](examples/)**, passes `audit()
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/laptop.jpg" alt="MSI Thin 15 laptop"/><br/><b>MSI Thin 15</b><br/><sub>360 × 245 × 334 mm · 33 parts · CSG-carved ports & vents · 84 backlit keys · 19.5K faces</sub></td>
-<td width="50%"><img src="docs/assets/hall.jpg" alt="Championship table tennis hall"/><br/><b>Championship Table Tennis Hall</b><br/><sub>33 × 24 × 11 m · 99 parts + 21 instance groups · 4 regulation courts · Warren trusses · 339K faces<br/>Built by an external agent from a <b>one-sentence prompt</b>.</sub></td>
+<td width="50%"><img src="docs/assets/laptop.jpg" alt="MSI Thin 15 laptop"/><br/><b>MSI Thin 15</b><br/><sub>360 × 245 × 334 mm · 33 parts · CSG-carved ports & vents · 84 backlit keys · 19.5K faces</sub><br/><br/>💬 <sub><i>"Model an MSI Thin 15 gaming laptop, open at 110°: real I/O ports, backlit keyboard, thermal vents, upright logos and palmrest stickers."</i></sub></td>
+<td width="50%"><img src="docs/assets/hall.jpg" alt="Championship table tennis hall"/><br/><b>Championship Table Tennis Hall</b><br/><sub>33 × 24 × 11 m · 99 parts + 21 instance groups · 4 regulation courts · Warren trusses · 339K faces<br/>Built by an external agent from a <b>one-sentence prompt</b>.</sub><br/><br/>💬 <sub><i>"Build a championship table tennis hall."</i></sub></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/assets/alpine.jpg" alt="Alpine river valley map"/><br/><b>Alpine River Valley</b><br/><sub>64 × 64 m eroded terrain · river, stone bridge, cottages, watchtower · 58 pines, 14 oaks, 32 boulders · 884K faces</sub></td>
-<td width="50%"><img src="docs/assets/racket.jpg" alt="Carbon tennis racket"/><br/><b>Pro Carbon Tennis Racket</b><br/><sub>0.692 m (exact 27") · 16×19 interwoven 3D strings · carbon twill · helical overgrip · 22K faces</sub></td>
+<td width="50%"><img src="docs/assets/alpine.jpg" alt="Alpine river valley map"/><br/><b>Alpine River Valley</b><br/><sub>64 × 64 m eroded terrain · river, stone bridge, cottages, watchtower · 58 pines, 14 oaks, 32 boulders · 884K faces</sub><br/><br/>💬 <sub><i>"Make a 64 m alpine river valley: eroded mountains, a river, a stone arch bridge, cottages, a watchtower and a pine and oak forest."</i></sub></td>
+<td width="50%"><img src="docs/assets/racket.jpg" alt="Carbon tennis racket"/><br/><b>Pro Carbon Tennis Racket</b><br/><sub>0.692 m (exact 27") · 16×19 interwoven 3D strings · carbon twill · helical overgrip · 22K faces</sub><br/><br/>💬 <sub><i>"Make a pro carbon tennis racket at exact 27 inches: woven strings, carbon twill, helical overgrip and a dampener."</i></sub></td>
 </tr>
 </table>
 
@@ -109,91 +111,7 @@ Every model below is **one script in [`examples/`](examples/)**, passes `audit()
 
 <sub>Measured on an RTX 3050 Laptop GPU.</sub>
 
----
-
-## 💬 Prompt gallery — just ask
-
-Meshwork's agent skill carries the whole craft standard (real-world scale, structural engineering, hero details, PBR + lighting, multi-scale QA), so **short prompts are enough**. The engine fills in the engineering. Drop any of these into your agent with the MCP server or skill connected.
-
-> [!NOTE]
-> The prompts below are written in the style that works well with Meshwork. The table tennis hall in the gallery was built by an external agent from a one-sentence prompt of exactly this kind, with zero source-reading.
-
-### 🏟 Architecture & venues
-
-```text
-Build a championship table tennis hall.
-```
-
-```text
-Build a 40,000-seat UEFA football stadium with a twin-arch roof, a regulation
-FIFA pitch, colored seating bowls, floodlights and big screens.
-Render it at night.
-```
-
-```text
-Build a medieval tavern with half-timber framing, a stone chimney, glowing
-windows and a hanging sign. Show me the interior with the roof peeled off.
-```
-
-### 🌄 Worlds & terrain
-
-```text
-Make a 64 m alpine river valley: eroded mountains, a river, a stone arch bridge,
-three cottages, a watchtower and a pine and oak forest. Golden-hour lighting.
-```
-
-```text
-Make a desert canyon with a dry riverbed, a rope bridge and a small trading
-post. Scatter boulders and dead trees. Give me a top-down minimap.
-```
-
-### 💻 Products & hard-surface props
-
-```text
-Model an MSI Thin 15 gaming laptop, open at 110 degrees: real port layout,
-backlit keyboard, thermal vents, upright logos and palmrest stickers.
-```
-
-```text
-Make a vintage rangefinder camera in brushed brass and black leather, with a
-working-looking lens barrel, dials and a film advance lever.
-```
-
-### 🏓 Sports gear & tools
-
-```text
-Make a pro carbon tennis racket at exact 27-inch size, with woven strings,
-carbon twill, a helical overgrip and a dampener.
-```
-
-```text
-Make a forged medieval pickaxe with hammered steel, riveted langets,
-brass ferrules and a leather-wrapped grip.
-```
-
-### 🔍 Prompts that make the agent *prove* it
-
-```text
-Now inspect it properly: audit for floating parts, show every repeated asset on
-its own, peel the roof off, and give me three human-eye-height POV shots.
-```
-
-```text
-Verify the upper-tier seats can actually see the touchline with a raycast,
-then fix anything that fails.
-```
-
-```text
-Export a watertight .glb and an interactive HTML viewer, and confirm the
-exported file has zero open edges.
-```
-
-### 🧠 Tips for great results
-
-- **Say *what*, not *how*.** "Build a tavern" beats a list of boxes. The skill derives real dimensions and detail layers by itself.
-- **Name the mood.** `studio` for props, `daylight` for halls, `golden_hour` or `night_stadium` for drama.
-- **Ask for a QA pass.** The agent has `audit`, `raycast`, `catalog`, `isolate` and `tour` at its disposal. Telling it to use them is the fastest way to a better model.
-- **Iterate in small edits.** "Move the scoreboard higher", "make the roof slate", "add a second tier": the MCP `scene_edit` tool patches the model with automatic undo.
+<sub>💬 <b>Pickaxe prompt:</b> <i>"Make a forged medieval pickaxe with hammered steel, riveted langets, brass ferrules and a leather-wrapped grip."</i></sub>
 
 ---
 

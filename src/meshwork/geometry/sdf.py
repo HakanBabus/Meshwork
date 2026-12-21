@@ -6,7 +6,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..core.math3d import Vec3Like, as_vec3, mat4_rotate_euler, mat4_translate
+from ..core.math3d import Vec3Like, as_vec3, mat4_rotate_euler
 from ..core.mesh import MeshData
 from ..core.noise import fbm3d
 

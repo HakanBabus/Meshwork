@@ -10,8 +10,7 @@ import numpy as np
 from ..core.curves import Curve3D
 from ..core.math3d import Vec3Like, as_vec3, mat4_rotation_between, mat4_translate, normalize
 from ..core.mesh import MeshData
-from ..core.profiles import Profile2D
-from ..geometry.generators import extrude, loft_along_curve, sweep, tube_along_curve
+from ..geometry.generators import tube_along_curve
 from ..geometry.primitives import box, cylinder
 
 

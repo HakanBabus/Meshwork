@@ -6,7 +6,6 @@ import math
 from pathlib import Path
 
 import numpy as np
-import pytest
 import trimesh
 
 from meshwork import (
@@ -19,30 +18,22 @@ from meshwork import (
     capsule,
     csg_hull,
     csg_subtract,
-    csg_union,
     cylinder,
     deform_bend,
     deform_bulge,
     deform_taper,
     displace,
-    extrude,
     loft_along_curve,
     mat_bark,
-    mat_carbon_fiber,
     mat_foliage,
     mat_forged_steel,
-    mat_leather,
-    mat_metal,
     mat_stone,
     mat_wood,
     revolve,
     roof_gable,
-    string_lattice,
     subdivide,
     sweep,
     torus,
-    tube,
-    tube_along_curve,
     write_html_viewer,
 )
 from meshwork.mcp_server import SessionManager

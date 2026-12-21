@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Sequence
+from typing import Iterable
 
 import numpy as np
 import trimesh
@@ -18,7 +18,6 @@ from .math3d import (
     normalize_rows,
     orthonormal_basis,
     transform_points,
-    transform_vectors,
 )
 
 

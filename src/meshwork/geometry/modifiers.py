@@ -10,7 +10,7 @@ import trimesh
 
 from ..core.math3d import normalize_rows
 from ..core.mesh import MeshData
-from ..core.noise import fbm3d, ridged2d, worley3d
+from ..core.noise import fbm3d, worley3d
 from .csg import csg_subtract
 
 

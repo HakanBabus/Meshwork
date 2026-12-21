@@ -162,7 +162,6 @@ def audit_scene(
     total_inv = 0
     total_zero = 0
 
-    part_names = list(scene.parts.keys())
     bounds_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     pts_map: dict[str, np.ndarray] = {}
     tree_map: dict[str, cKDTree] = {}

@@ -1,4 +1,4 @@
-"""v0.2.0 Deep Visual Inspection Studio: HD PBR Sheets, Isolated Asset Turntables, Asset Catalogs, Free Cameras, Occlusion-Aware Closeups & Custom Tours."""
+"""Deep Visual Inspection Studio: HD PBR Sheets, Isolated Asset Turntables, Asset Catalogs, Free Cameras, Occlusion-Aware Closeups & Custom Tours."""
 
 from __future__ import annotations
 

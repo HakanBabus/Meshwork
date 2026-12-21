@@ -7,11 +7,8 @@ import numpy as np
 
 from meshwork import (
     Curve3D,
-    MeshData,
     Profile2D,
     Scene,
-    box,
-    capsule,
     cylinder,
     extrude,
     loft_along_curve,
@@ -21,10 +18,8 @@ from meshwork import (
     mat_paint,
     mat_rubber,
     mat_string,
-    sphere,
     string_lattice,
     sweep,
-    torus,
 )
 
 

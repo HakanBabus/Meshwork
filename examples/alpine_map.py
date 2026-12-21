@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-import numpy as np
 
 from meshwork import (
-    Curve3D,
     MeshData,
     Profile2D,
     Scene,
@@ -17,9 +15,7 @@ from meshwork import (
     cylinder,
     displace,
     extrude,
-    mat_bark,
     mat_emissive,
-    mat_foliage,
     mat_stone,
     mat_terrain_biome,
     mat_water,
@@ -28,7 +24,6 @@ from meshwork import (
     procedural_pine_tree,
     roof_gable,
     sphere,
-    subdivide,
 )
 
 

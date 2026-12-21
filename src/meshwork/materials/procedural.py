@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from ..core.noise import fbm2d, perlin2d, worley2d
+from ..core.noise import perlin2d, worley2d
 
 
 def _grid(size: int) -> tuple[np.ndarray, np.ndarray]:

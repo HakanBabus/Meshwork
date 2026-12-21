@@ -24,7 +24,6 @@ from meshwork import (
     mat_glass,
     mat_metal,
     mat_paint,
-    mat_rubber,
     mat_solid,
     mat_stone,
     plane,

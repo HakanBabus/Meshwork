@@ -1,4 +1,4 @@
-"""Headless ModernGL GPU PBR Renderer v0.2.0: Hardware Instancing, HDR + Optical Bloom, 2048px PCF Shadows, 4 Lighting Presets, Visibility Layers."""
+"""Headless ModernGL GPU PBR Renderer: Hardware Instancing, HDR + Optical Bloom, 2048px PCF Shadows, 4 Lighting Presets, Visibility Layers."""
 
 from __future__ import annotations
 
@@ -551,7 +551,7 @@ class _GPUMeshBatch:
 
 
 class HeadlessGPURenderer:
-    """Singleton-backed ModernGL v0.2.0 renderer with Hardware Instancing, HDR Bloom, 2048px Shadows, and 4 Sky Presets."""
+    """Singleton-backed ModernGL renderer with Hardware Instancing, HDR Bloom, 2048px Shadows, and 4 Sky Presets."""
 
     _shared_ctx: moderngl.Context | None = None
 
@@ -879,8 +879,8 @@ class HeadlessGPURenderer:
                 self.ctx.disable(moderngl.DEPTH_TEST)
                 self.ctx.disable(moderngl.BLEND)
 
-                def _bg_c(rgb: tuple[float, float, float]) -> tuple[float, float, float]:
-                    return tuple(float(c ** 2.2) for c in rgb) if is_hdr else rgb
+                def _bg_c(rgb: tuple[float, float, float], hdr: bool = is_hdr) -> tuple[float, float, float]:
+                    return tuple(float(c ** 2.2) for c in rgb) if hdr else rgb
 
                 if v_mode == "xray":
                     self.prog_bg["u_top_color"].value = (0.03, 0.05, 0.09)

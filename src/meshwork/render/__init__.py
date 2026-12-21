@@ -1,4 +1,4 @@
-"""Headless GPU PBR renderer and v0.2.0 deep visual inspection studio."""
+"""Headless GPU PBR renderer and deep visual inspection studio."""
 
 from .gpu_renderer import LIGHTING_PRESETS, HeadlessGPURenderer, part_id_palette
 from .sheets import (

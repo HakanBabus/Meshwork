@@ -11,7 +11,7 @@ from ..core.mesh import MeshData
 from ..core.profiles import Profile2D
 from ..geometry.generators import sweep, tube_along_curve
 from ..geometry.modifiers import displace
-from ..geometry.primitives import cone, sphere
+from ..geometry.primitives import sphere
 from ..materials.pbr import Material, mat_bark, mat_foliage
 
 

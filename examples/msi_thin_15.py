@@ -35,7 +35,6 @@ Real-world verified dimensions (msi.com & LaptopMedia reference photography):
 
 from __future__ import annotations
 
-import math
 from typing import Sequence
 
 import numpy as np

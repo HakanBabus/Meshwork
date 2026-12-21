@@ -14,7 +14,6 @@ from meshwork import (
     cylinder,
     decal_plate,
     football_goal_assembly,
-    inspect_mesh_file,
     make_football_pitch_material,
     mat_metal,
     mat_solid,

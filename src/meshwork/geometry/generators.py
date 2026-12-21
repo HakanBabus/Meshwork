@@ -8,7 +8,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from ..core.curves import Curve3D, CurveFrame
-from ..core.math3d import Vec3Like, as_vec3, normalize, orthonormal_basis
+from ..core.math3d import Vec3Like, as_vec3
 from ..core.mesh import MeshData, make_socket
 from ..core.profiles import Profile2D
 
@@ -64,7 +64,7 @@ def extrude(
     ring_offsets_per_station: list[list[tuple[int, int]]] = []
     v_cursor = 0
 
-    for si, (y_val, sc, inset) in enumerate(stations):
+    for y_val, sc, inset in stations:
         t_frac = (y_val - y0) / max(h, 1e-9)
         ang = math.radians(twist_deg * t_frac)
         ca, sa = math.cos(ang), math.sin(ang)
@@ -97,12 +97,7 @@ def extrude(
                 faces_list.append([b0 + j, b1 + j, b1 + jn])
                 faces_list.append([b0 + j, b1 + jn, b0 + jn])
 
-    # Bottom cap (using earcut triangulation of bottom profile)
-    bot_pts_2d = []
-    for base, m in ring_offsets_per_station[0]:
-        seg3 = verts_list[0] if len(rings) == 1 else np.vstack(verts_list[: len(rings)])
-        break
-    # Collect bottom & top flattened 2D points cleanly
+    # Bottom & top caps (earcut triangulation of the flattened end profiles)
     all_verts = np.vstack(verts_list)
 
     def _cap_station(st_idx: int, flip: bool) -> None:
@@ -589,7 +584,6 @@ def roof_gable(
 ) -> MeshData:
     """Architectural pitched gable roof resting at y=0 at eaves bottom, ridge along Z."""
     hw = width * 0.5 + overhang
-    hl = length * 0.5 + overhang
     t = thickness
     # Left & right roof slope slabs
     slope_len = math.hypot(hw, pitch_height)

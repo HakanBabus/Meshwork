@@ -63,6 +63,9 @@ def build() -> Scene:
     return scene
 ```
 
+### 🔎 It researches before it draws
+An agent that guesses builds a *generic* laptop. Meshwork's skill makes research **step zero**: identify the exact make, model or standard, look up real dimensions, parts, materials and signature details (web search, spec sheets, regulations), and write them into a spec at the top of the script. The finished renders are then checked against that spec, so the model matches the real thing, not the agent's imagination. No web access? It states its assumptions instead of silently inventing.
+
 ### 💧 Always-valid, watertight geometry
 Every generator ships **0 open edges · 0 non-manifold edges · 0 inverted normals · 0 zero-area triangles** — checked in float32 export precision. Models go straight into Meshy, slicers and game engines. `meshwork repair` even fixes *other people's* broken `.glb` / `.stl` / `.obj` files for free.
 

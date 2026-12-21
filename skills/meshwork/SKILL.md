@@ -18,6 +18,22 @@ Use this skill whenever creating, refining, inspecting, or exporting 3D models, 
 - **Coordinate System**: Right-handed, **Y-up**, units in **meters (`m`)**, floor/ground at `Y = 0`.
 - **Script Contract**: Always structure your script with `def build() -> Scene:` returning a `Scene` so both Python execution and `uv run meshwork ...` CLI commands work seamlessly.
 
+### Phase 0 — Know What You Are Building (Research BEFORE the first line of geometry)
+
+Never model from a guess. A model of a real thing starts with knowing the real thing. Before writing any geometry:
+
+1. **Identify the subject precisely.** Exact make/model/variant/standard (e.g. *MSI Thin 15 B13V*, *ITTF table*, *FIFA Law 1 pitch*, *Gothic half-timber tavern*), not just a category.
+2. **Look it up.** Use web search / image search / official spec sheets / standards documents whenever you have them. Gather:
+   - **Real dimensions** in meters (overall size, thickness, clearances, regulation sizes).
+   - **Part breakdown**: every distinct component a close-up viewer would notice (ports, hinges, rivets, aisles, vents, labels).
+   - **Materials & finishes**: metals, woods, paints, textures, colors, emissive/lit parts.
+   - **Signature details & branding** that make it instantly recognizable (logos, markings, proportions, silhouette quirks).
+   - **Reference views**: front/side/top/back, plus close-ups of the hardest areas.
+3. **Write the spec down.** Put a short docstring at the top of the script: subject, sources/standards used, key dimensions, the part list by layer, and the materials. This is your contract; the final QA compares renders against it.
+4. **No web access? Say so, then fall back honestly.** Use well-known standards and your own knowledge, list your assumptions in the spec, and flag anything uncertain.
+5. **Ask only when it truly matters.** If the request is ambiguous in a way that changes the model (which variant? open or closed? which era?), ask one short question. Otherwise decide, record the decision in the spec, and build.
+6. **Keep researching during the build.** When a detail turns out to be unclear (port layout, truss spacing, tree species), look it up instead of inventing it.
+
 ### The 4-Layer Craftsmanship Standard (Required on EVERY Model)
 Plan ALL 4 layers with real-world measurements at the top of your script before writing geometry:
 1. **Layer 1 — Iconic Macro Silhouette & Exact Real-World Scale**:
@@ -269,7 +285,8 @@ print(inspect_mesh_file("output/model.glb"))  # Verify open_edges=0, non_manifol
    - On indoor halls, rooms, stadiums, or covered buildings: ALWAYS render with `hide=["roof_*", "ceiling_*", "wall_south*"]` (and/or `slice`) so you inspect the interior layout unobstructed!
    - Include bright emissive ceiling light panels/fixtures + skylights or clerestory windows so interior POV shots (even with the roof ON!) look vivid, well-lit, and architectural instead of dark!
 5. **Gate 5 — Human-Eye POV Tour & Macro Close-Ups (`render_tour`)**: Place cameras at real human eye height (`Y ≈ 1.65m`) inside the space + tight macro close-ups (`0.5–2m` away) on hero objects & text/signage!
-6. **Iterate Across 2–3 Polish Passes**: Inspect EVERY rendered PNG visually (`read_file`), list concrete flaws (floating props, dull empty walls, clipped text, bad lighting, missing details), fix them cleanly in the script, and re-verify until every view looks extraordinary AND `inspect_mesh_file("output/...glb")` reports `watertight=True` with `0/0/0/0` defects!
+6. **Gate 6 — Reference Check**: Compare your renders against the Phase 0 spec and reference images. Is every researched part present? Do proportions, colors, markings and signature details match the real subject? Fix every deviation, not just geometry errors.
+7. **Iterate Across 2–3 Polish Passes**: Inspect EVERY rendered PNG visually (`read_file`), list concrete flaws (floating props, dull empty walls, clipped text, bad lighting, missing details), fix them cleanly in the script, and re-verify until every view looks extraordinary AND `inspect_mesh_file("output/...glb")` reports `watertight=True` with `0/0/0/0` defects!
 
 ---
 

@@ -8,13 +8,14 @@ ZERO SOURCE-READING CONTRACT: Never read `src/meshwork/` source files; every exa
 Import everything from top-level: `from meshwork import *`
 Script contract: define `def build() -> Scene:` returning `scene`.
 Mindset: AUTONOMOUS MAXIMUM CRAFTSMANSHIP! Even from a 5-word prompt, derive real-world dimensions, 4 layers of engineering & storytelling detail, and verify at multiple scales:
+  0. RESEARCH FIRST: identify the exact subject (make/model/standard), look it up (web/image search, spec sheets, regulations) and write a spec docstring: real dimensions, part list, materials, signature details. No web access? State your assumptions. Never model from a guess.
   1. Decompose into 4 detail layers (Macro Silhouette & Real Scale -> Structural Systems -> Hero Micro-Details -> PBR Materials, TextureCanvas & Lighting).
   2. Assemble via Sockets (`scene.attach`, `scene.seat_on`) and hardware-instance repeated assets (`scene.add_instances` + `mat4_trs` + optional `colors`).
   3. Always keep 100% watertight geometry (`decal_plate` for signs/screens/logos; `plane(..., thickness>0)` for slabs; `audit()` must report `mesh_health(open=0, nm=0, inv=0, zero_area=0)`).
   4. Verify visually at multiple scales (`3x2`, `minimap`, `catalog`, `isolate`, roof/wall cutaway `hide=[...]`, interior/human-eye `render_tour`) across 2-3 polish passes, then `scene.export("out.glb")` + `write_html_viewer` + `inspect_mesh_file("out.glb")`.
 Topics: craft, primitives, curves, modifiers, materials, kits, sockets, terrain, control, examples""",
     "craft": """DEFAULT MASTERCRAFT QUALITY STANDARD (NON-NEGOTIABLE)
-Never stop at bare boxes or toy placeholders! Even if the prompt is brief, autonomously build ALL 4 layers:
+Never stop at bare boxes or toy placeholders! First RESEARCH the real subject (exact model/standard, real dimensions, parts, materials, signature details, reference views) and record it in a spec docstring; after building, compare renders against that spec. Even if the prompt is brief, autonomously build ALL 4 layers:
   L1 Macro Silhouette & Exact Real-World Proportions (regulation sports courts/tables, realistic architecture heights 6-14m, beveled/swept/lofted forms)
   L2 Secondary Structural Engineering (steel trusses, structural columns, skylights/clerestory windows, acoustic baffles, stepped bleachers & stair aisles, guardrails, lighting rigs, CSG-recessed doorways & alcoves)
   L3 Tertiary Hero Micro-Details & Storytelling Props (instanced seating mosaics, competition equipment, nets/clamps, scoreboards, umpire chairs, court surround barriers, benches, racks, exit signs, wall clocks, bolts/trim)

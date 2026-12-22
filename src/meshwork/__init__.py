@@ -150,7 +150,8 @@ def load_scene_script(script_path: str | Path) -> Scene:
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Could not load module spec from {p}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Not exec_module: its bytecode cache misses an edit of equal length made within the same second.
+    exec(compile(p.read_bytes(), str(p), "exec"), mod.__dict__)
     if hasattr(mod, "build") and callable(mod.build):
         res = mod.build()
         if not isinstance(res, Scene):

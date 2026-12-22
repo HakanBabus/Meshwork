@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import sys
+
 import numpy as np
 import pytest
 
-from meshwork import Curve3D, Profile2D, Scene, box, curtain, cushion, drape, mat_fabric, mat_paint, mat_planks, pillow, sweep
+from meshwork import Curve3D, Profile2D, Scene, box, curtain, cushion, drape, load_scene_script, mat_fabric, mat_paint, mat_planks, pillow, sweep
 from meshwork.forge import BRIEF_TEMPLATE, _groups, _plan_shots
 from meshwork.materials.procedural import synthesize_pbr_maps
 from meshwork.render.pathtracer import clear_view
@@ -86,3 +89,14 @@ def test_close_ups_show_furniture_and_move_on_each_round():
 def test_close_ups_in_a_room_stay_in_front_of_the_wall():
     eye, _ = clear_view(_room(), "clock", from_front=True)
     assert eye[2] > -1.9
+
+
+def test_script_edit_of_equal_length_in_the_same_second_is_seen(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)  # the stale cache only exists when Python writes one
+    script = tmp_path / "model.py"
+    code = "from meshwork import *\ndef build():\n    s = Scene('x')\n    s.add('a', box({}, 1, 1))\n    return s\n"
+    for width in (1, 2, 3):
+        script.write_text(code.format(width))
+        os.utime(script, (1_700_000_000, 1_700_000_000))
+        lo, hi = load_scene_script(script).bounds()
+        assert hi[0] - lo[0] == pytest.approx(width)

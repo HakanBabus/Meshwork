@@ -4,32 +4,39 @@ from __future__ import annotations
 
 import manifold3d as m3d
 import numpy as np
-import trimesh
 
 from ..core.math3d import Vec3Like, as_vec3, normalize
 from ..core.mesh import MeshData
+from ..core.topology import is_closed, weld
 
 
 def _to_manifold(mesh: MeshData) -> m3d.Manifold:
     """Convert MeshData to a clean Manifold3D solid, auto-merging duplicate vertices."""
-    tm = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
-    if tm.is_watertight and tm.volume < 0.0:
-        tm.invert()
-    verts = np.ascontiguousarray(tm.vertices, dtype=np.float32)
-    faces = np.ascontiguousarray(tm.faces, dtype=np.uint32)
-    m_mesh = m3d.Mesh(vert_properties=verts, tri_verts=faces)
-    m_mesh.merge()
-    man = m3d.Manifold(m_mesh)
-    if man.is_empty():
-        # Retry with trimesh fill_holes repair
-        trimesh.repair.fill_holes(tm)
-        trimesh.repair.fix_winding(tm)
-        m_mesh = m3d.Mesh(
-            vert_properties=np.ascontiguousarray(tm.vertices, dtype=np.float32),
-            tri_verts=np.ascontiguousarray(tm.faces, dtype=np.uint32),
-        )
-        m_mesh.merge()
-        man = m3d.Manifold(m_mesh)
+    if not mesh.triangle_count or not mesh.vertex_count or not np.isfinite(mesh.vertices).all():
+        raise ValueError("CSG requires a nonempty manifold solid with finite vertices.")
+
+    def convert(v: np.ndarray, f: np.ndarray) -> m3d.Manifold:
+        solid = m3d.Mesh(vert_properties=np.ascontiguousarray(v, dtype=np.float32), tri_verts=np.ascontiguousarray(f, dtype=np.uint32))
+        solid.merge()
+        return m3d.Manifold(solid)
+
+    # Older Manifold3D versions return an empty result. Newer versions can raise instead.
+    manifold_error = getattr(m3d, "ManifoldError", ValueError)
+    verts, faces = weld(mesh.vertices, mesh.faces)
+    if mesh.signed_volume < 0.0 and is_closed(faces):
+        faces = faces[:, ::-1]
+    try:
+        man = convert(verts, faces)
+    except manifold_error:
+        man = m3d.Manifold()
+    if man.is_empty() or man.volume() <= 0.0:
+        fixed = mesh.repair(weld_tol=0.0)
+        try:
+            man = convert(fixed.vertices, fixed.faces)
+        except manifold_error as exc:
+            raise ValueError(f"CSG requires a nonempty manifold solid; operand could not be converted ({exc}).") from exc
+    if man.is_empty() or man.volume() <= 0.0:
+        raise ValueError(f"CSG requires a nonempty manifold solid; operand could not be converted ({man.status()}).")
     return man
 
 
@@ -81,7 +88,7 @@ def csg_union(base: MeshData, *others: MeshData) -> MeshData:
     for o in others:
         acc = acc + _to_manifold(o)
     if acc.is_empty():
-        return MeshData.combine([base, *others])
+        raise ValueError("CSG union produced an empty mesh.")
     return _from_manifold(acc, template=base)
 
 

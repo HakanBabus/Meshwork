@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-
 _VIEWER_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Sequence
+from typing import Any, Sequence
 
-import mapbox_earcut as earcut
 import numpy as np
-from shapely.geometry import Polygon
+
+from .topology import LazyModule
+
+shapely = LazyModule("shapely")
 
 
 def _ensure_ccw(pts: np.ndarray) -> np.ndarray:
@@ -34,6 +36,30 @@ def _dedup_ring(pts: np.ndarray, tol: float = 1e-9) -> np.ndarray:
     if len(pts) >= 3 and np.linalg.norm(pts[0] - pts[-1]) < tol:
         pts = pts[:-1]
     return pts
+
+
+def triangulate_rings(rings: list[np.ndarray]) -> np.ndarray:
+    """Triangulate an outer ring and its holes so that every boundary vertex is used (needed for watertight caps)."""
+    import mapbox_earcut as earcut
+
+    pts = np.vstack(rings).astype(np.float64)
+    ends = np.cumsum([len(r) for r in rings], dtype=np.uint32)
+    tris = earcut.triangulate_float64(pts, ends).reshape(-1, 3).astype(np.int32)
+    a, b, c = (pts[tris[:, k]] for k in range(3))
+    area2 = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    span = float(np.ptp(pts, axis=0).max())
+    if len(tris) == len(pts) + 2 * (len(rings) - 1) - 2 and float(area2.min()) > 1e-9 * span * span:
+        return tris
+    # Earcut can emit flat triangles where vertices line up across a hole. Constrained Delaunay does not.
+    parts = shapely.constrained_delaunay_triangles(shapely.Polygon(rings[0], rings[1:])).geoms
+    corners = np.array([np.asarray(t.exterior.coords)[:3] for t in parts]).reshape(-1, 2)
+    if not len(corners):
+        return tris
+    index = np.argmin(((corners[:, None] - pts[None]) ** 2).sum(-1), axis=1).reshape(-1, 3)
+    a, b, c = (pts[index[:, k]] for k in range(3))
+    flip = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) < (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    index[flip] = index[flip][:, ::-1]
+    return index.astype(np.int32)
 
 
 @dataclass(frozen=True)
@@ -191,18 +217,18 @@ class Profile2D:
         if fillet <= 1e-9:
             return cls(pts)
         # Round corners via Shapely buffer(-r).buffer(+r)
-        poly = Polygon(pts)
+        poly = shapely.Polygon(pts)
         rounded = poly.buffer(-fillet, join_style=2).buffer(fillet, quad_segs=max(corner_segs, 3))
-        if rounded.is_empty or not isinstance(rounded, Polygon):
+        if rounded.is_empty or not isinstance(rounded, shapely.Polygon):
             return cls(pts)
         return cls(np.asarray(rounded.exterior.coords[:-1], dtype=np.float64))
 
     # --- Operations ---
-    def to_shapely(self) -> Polygon:
-        return Polygon(self.points, holes=[h for h in self.holes])
+    def to_shapely(self) -> Any:
+        return shapely.Polygon(self.points, holes=[h for h in self.holes])
 
     @classmethod
-    def from_shapely(cls, poly: Polygon) -> Profile2D:
+    def from_shapely(cls, poly: Any) -> Profile2D:
         if poly.is_empty:
             raise ValueError("Empty 2D polygon result")
         if poly.geom_type == "MultiPolygon":
@@ -256,6 +282,4 @@ class Profile2D:
         """Triangulate 2D profile (supporting arbitrary concave shapes & holes) via mapbox-earcut."""
         rings = [self.points] + list(self.holes)
         all_pts = np.vstack(rings).astype(np.float64)
-        ring_ends = np.cumsum([len(r) for r in rings], dtype=np.uint32)
-        tri_idx = earcut.triangulate_float64(all_pts, ring_ends).reshape(-1, 3).astype(np.int32)
-        return all_pts, tri_idx
+        return all_pts, triangulate_rings(rings)

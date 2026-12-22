@@ -21,6 +21,7 @@ from ..core.math3d import (
 from ..core.mesh import MeshData
 from ..materials.pbr import Material
 from ..scene.scene import Scene
+from .context import get_context
 
 # ---------------------------------------------------------------------------
 # Lighting & Environment Presets
@@ -88,6 +89,12 @@ LIGHTING_PRESETS: dict[str, dict[str, Any]] = {
         "bloom": 0.44,
     },
 }
+
+# Photo-only environments get the closest raster preview.
+LIGHTING_PRESETS["studio_white"] = {**LIGHTING_PRESETS["studio"], "sky_top": (0.80, 0.81, 0.83), "sky_mid": (0.90, 0.90, 0.91), "sky_bot": (0.86, 0.86, 0.87)}
+LIGHTING_PRESETS["studio_dark"] = {**LIGHTING_PRESETS["studio"], "sky_top": (0.03, 0.03, 0.04), "sky_mid": (0.07, 0.08, 0.09), "sky_bot": (0.05, 0.05, 0.06)}
+LIGHTING_PRESETS["evening"] = {**LIGHTING_PRESETS["studio_dark"], "key_color": (1.7, 1.45, 1.15), "bloom": 0.36}
+LIGHTING_PRESETS["overcast"] = {**LIGHTING_PRESETS["daylight"], "sky_top": (0.62, 0.66, 0.70), "sky_mid": (0.76, 0.78, 0.80), "key_color": (1.7, 1.7, 1.7)}
 
 # ---------------------------------------------------------------------------
 # GLSL 330 Shaders (Hardware-Instanced Shadow + PBR + HDR Bloom Post-Process)
@@ -557,7 +564,7 @@ class HeadlessGPURenderer:
 
     def __init__(self) -> None:
         if HeadlessGPURenderer._shared_ctx is None:
-            HeadlessGPURenderer._shared_ctx = moderngl.create_standalone_context(require=330)
+            HeadlessGPURenderer._shared_ctx = get_context()
         self.ctx = HeadlessGPURenderer._shared_ctx
         self.prog_shadow = self.ctx.program(vertex_shader=_SHADOW_VERT, fragment_shader=_SHADOW_FRAG)
         self.prog_bg = self.ctx.program(vertex_shader=_BG_VERT, fragment_shader=_BG_FRAG)
@@ -571,15 +578,16 @@ class HeadlessGPURenderer:
         self.vao_bloom_ext = self.ctx.vertex_array(self.prog_bloom_ext, [])
         self.vao_blur = self.ctx.vertex_array(self.prog_blur, [])
         self.vao_tonemap = self.ctx.vertex_array(self.prog_tonemap, [])
-        self._tex_cache: dict[int, tuple[Any, Any, Any]] = {}
+        # Retain all three source maps until their GPU textures are released.
+        self._tex_cache: dict[tuple[int, ...], tuple[tuple[np.ndarray, ...], tuple[Any, Any, Any]]] = {}
 
     def _get_or_upload_textures(self, mat: Material) -> tuple[Any, Any, Any] | None:
         arrs = mat.get_texture_arrays()
         if arrs is None:
             return None
-        key = id(arrs[0])
+        key = tuple(id(array) for array in arrs)
         if key in self._tex_cache:
-            return self._tex_cache[key]
+            return self._tex_cache[key][1]
         albedo, mr, normal = arrs
         h, w, _ = albedo.shape
         # Flip image rows vertically on OpenGL upload so v=0 is bottom-left & v=1 is top-right —
@@ -593,8 +601,15 @@ class HeadlessGPURenderer:
             t.repeat_x = True
             t.repeat_y = True
             t.anisotropy = 8.0
-        self._tex_cache[key] = (t_alb, t_mr, t_nor)
-        return self._tex_cache[key]
+        textures = (t_alb, t_mr, t_nor)
+        self._tex_cache[key] = (arrs, textures)
+        return textures
+
+    def _release_textures(self) -> None:
+        for _, textures in self._tex_cache.values():
+            for texture in textures:
+                texture.release()
+        self._tex_cache.clear()
 
     def _upload_mesh_batch(
         self,
@@ -735,6 +750,7 @@ class HeadlessGPURenderer:
         solo: Sequence[str] | None = None,
     ) -> tuple[list[Image.Image], list[tuple[str, tuple[float, float, float], int]]]:
         """Hardware-instanced HDR PBR + Optical Bloom multi-view render pass."""
+        self._release_textures()
         batches, legend = self._prepare_scene_batches(scene, hide=hide, solo=solo)
         preset = LIGHTING_PRESETS.get(lighting, LIGHTING_PRESETS["studio"])
 
@@ -1021,6 +1037,7 @@ class HeadlessGPURenderer:
                 images.append(img)
         finally:
             self._release_batches(batches)
+            self._release_textures()
             g_vao.release()
             g_vbo.release()
             msaa_fbo.release()

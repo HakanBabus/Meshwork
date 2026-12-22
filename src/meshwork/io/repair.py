@@ -6,9 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import trimesh
 
 from ..core.mesh import MeshData
+from ..core.topology import LazyModule
+
+trimesh = LazyModule("trimesh")
 
 
 def inspect_mesh_file(path: str | Path) -> dict[str, Any]:
@@ -70,6 +72,11 @@ def repair_mesh_file(
         st_raw = raw_md.topology_stats()
         if st_raw["watertight"]:
             return tm
+
+        # A closed body with pinholes gets its holes filled. Only real sheets are thickened below.
+        filled = raw_md.repair(force_manifold=False)
+        if 0 < st_raw["open_edges"] < 0.1 * st_raw["faces"] and filled.topology_stats()["watertight"]:
+            return trimesh.Trimesh(vertices=filled.vertices, faces=filled.faces, visual=orig_visual if len(filled.vertices) == len(tm.vertices) else None, process=False)
 
         # 2. First try smart micro-weld + winding repair (collapses micro-sliver bevel caps WITHOUT punching holes!)
         preserved_uvs: np.ndarray | None = None

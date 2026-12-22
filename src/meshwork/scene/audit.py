@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from scipy.spatial import cKDTree
 
+from ..core.mesh import MeshData
+from ..core.topology import inside, is_closed, nearest, surface_distance, weld
 from .scene import Part, Scene
 
 
@@ -72,7 +73,7 @@ class AuditReport:
                 sug = f" -> {iss.suggestion}" if iss.suggestion else ""
                 lines.append(f"  [{iss.severity}] {iss.code} ({iss.part}): {iss.message}{sug}")
         else:
-            lines.append("  All parts grounded/connected, valid geometry, zero unintended overlaps or floating gaps.")
+            lines.append("  No audit issues found.")
 
         if include_contacts and self.contacts:
             lines.append("  CONTACTS:")
@@ -122,6 +123,34 @@ def _sample_surface_points(part: Part, max_samples: int = 400) -> np.ndarray:
     return pts
 
 
+def _exact_gap(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray], reach: float) -> float:
+    """Distance from the vertices of `a` to the faces of `b`, looking only where they come within `reach`."""
+    v = a[0]
+    lo, hi = b[0].min(axis=0) - reach, b[0].max(axis=0) + reach
+    v = v[np.all((v >= lo) & (v <= hi), axis=1)]
+    if not len(v):
+        return float("inf")
+    v = v[:: max(len(v) // 300, 1)]
+    tri = b[0][b[1]]
+    tri = tri[np.all((tri.min(axis=1) <= v.max(axis=0) + reach) & (tri.max(axis=1) >= v.min(axis=0) - reach), axis=1)]
+    return surface_distance(v, tri[:: max(len(tri) // 6000, 1)])
+
+
+def _group_ids(adj: dict[str, set[str]]) -> dict[str, int]:
+    """Number the connected groups of a contact graph."""
+    ids: dict[str, int] = {}
+    for start in adj:
+        if start in ids:
+            continue
+        stack, number = [start], len(ids)
+        while stack:
+            n = stack.pop()
+            if n not in ids:
+                ids[n] = number
+                stack.extend(adj[n])
+    return ids
+
+
 def _aabb_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> float:
     dx = max(0.0, float(a0[0] - b1[0]), float(b0[0] - a1[0]))
     dy = max(0.0, float(a0[1] - b1[1]), float(b0[1] - a1[1]))
@@ -138,6 +167,14 @@ def _aabb_overlap_ratio(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.n
     va = float(np.prod(np.maximum(a1 - a0, 1e-6)))
     vb = float(np.prod(np.maximum(b1 - b0, 1e-6)))
     return float(np.min(ov)), ov_vol / max(min(va, vb), 1e-9)
+
+
+def _has_interior_overlap(points: np.ndarray, target: tuple[np.ndarray, np.ndarray], target_bounds: tuple[np.ndarray, np.ndarray]) -> bool:
+    probe = points[::4] if len(points) > 32 else points
+    bmin, bmax = target_bounds
+    candidates = probe[np.all((probe > bmin) & (probe < bmax), axis=1)]
+    threshold = 0.18 * len(probe)
+    return len(candidates) > threshold and np.count_nonzero(inside(candidates, *target)) > threshold
 
 
 def audit_scene(
@@ -157,86 +194,65 @@ def audit_scene(
     issues: list[AuditIssue] = []
     contacts: list[ContactEdge] = []
     watertight_count = 0
-    total_open = 0
-    total_nm = 0
-    total_inv = 0
-    total_zero = 0
+    mesh_health = dict.fromkeys(("open_edges", "non_manifold_edges", "inverted_edges", "zero_area_tris"), 0)
+    checks = (
+        ("non_manifold_edges", "NON_MANIFOLD_EDGES", "non-manifold edges", "Call mesh.repair(force_manifold=True)."),
+        ("inverted_edges", "INVERTED_NORMALS", "edges with inconsistent winding", "Call mesh.repair() to fix winding."),
+        ("zero_area_tris", "ZERO_AREA_TRIS", "zero-area/degenerate triangles", "Call mesh.repair() or increase tiny bevel/pole clearance."),
+        ("open_edges", "OPEN_EDGES", "open boundary edges", "Use decal_plate(), add thickness, or call mesh.repair()."),
+    )
+
+    def check_mesh(mesh: MeshData, name: str, tags: set[str]) -> dict[str, int | bool] | None:
+        if mesh.triangle_count == 0 or mesh.vertex_count == 0:
+            issues.append(AuditIssue("ERROR", "DEGENERATE", name, "Mesh has 0 triangles or vertices."))
+            return None
+        if not np.all(np.isfinite(mesh.vertices)) or np.abs(mesh.vertices).max() > np.finfo(np.float32).max:
+            issues.append(AuditIssue("ERROR", "DEGENERATE", name, "Vertex coordinates must be finite in float32."))
+            return None
+
+        stats = mesh.topology_stats()
+        for key, code, description, suggestion in checks:
+            count = int(stats[key])
+            if not count or (key == "open_edges" and tags.intersection(("open", "water"))):
+                continue
+            mesh_health[key] += count
+            issues.append(AuditIssue("WARN", code, name, f"{count} {description} in float32 precision.", suggestion))
+        return stats
 
     bounds_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     pts_map: dict[str, np.ndarray] = {}
-    tree_map: dict[str, cKDTree] = {}
-    tm_map: dict[str, Any] = {}
+    solid_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
 
     for name, part in scene.parts.items():
         wm = part.world_mesh()
-        if wm.triangle_count == 0 or wm.vertex_count == 0:
-            issues.append(AuditIssue("ERROR", "DEGENERATE", name, "Part has 0 triangles or vertices."))
+        stats = check_mesh(wm, name, part.tags)
+        if stats is None:
             continue
-        if not np.all(np.isfinite(wm.vertices)):
-            issues.append(AuditIssue("ERROR", "DEGENERATE", name, "Part contains NaN or Inf vertex coordinates."))
-            continue
+        if stats["watertight"]:
+            watertight_count += 1
         b0, b1 = wm.bounds
         bounds_map[name] = (b0, b1)
         pts = _sample_surface_points(part)
         pts_map[name] = pts
-        tree_map[name] = cKDTree(pts)
-        tm = wm.to_trimesh(process=True)
-        tm_map[name] = tm
+        solid_map[name] = weld(wm.vertices, wm.faces)
 
-        # Exact float32 Meshy/STL-grade topology check
-        stats = wm.topology_stats()
-        allow_open = ("water" in part.tags) or ("open" in part.tags)
-        if not allow_open:
-            total_open += int(stats["open_edges"])
-            total_nm += int(stats["non_manifold_edges"])
-            total_inv += int(stats["inverted_edges"])
-            total_zero += int(stats["zero_area_tris"])
+    for name, group in scene.instances.items():
+        if not group.transforms:
+            continue
+        transforms = np.asarray(group.transforms, dtype=np.float32)
+        finite = np.isfinite(transforms).all(axis=(1, 2))
+        singular = np.linalg.slogdet(transforms[finite, :3, :3])[0] == 0
+        invalid_count = np.count_nonzero(~finite) + np.count_nonzero(singular)
+        if invalid_count:
+            issues.append(AuditIssue("ERROR", "DEGENERATE", name, f"{invalid_count} non-finite or singular instance transforms in float32."))
+        for piece in group.pieces:
+            check_mesh(piece.mesh, f"{name}/{piece.suffix}", group.tags)
 
-        if stats["watertight"]:
-            watertight_count += 1
-        elif not allow_open:
-            if int(stats["non_manifold_edges"]) > 0:
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "NON_MANIFOLD_EDGES",
-                        name,
-                        f"{stats['non_manifold_edges']} non-manifold edges detected in float32 precision.",
-                        "Call mesh.repair(force_manifold=True) or avoid coplanar stacked faces.",
-                    )
-                )
-            if int(stats["inverted_edges"]) > 0:
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "INVERTED_NORMALS",
-                        name,
-                        f"{stats['inverted_edges']} edges have opposing face winding.",
-                        "Call mesh.repair() to unify outward winding.",
-                    )
-                )
-            if int(stats["zero_area_tris"]) > 0:
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "ZERO_AREA_TRIS",
-                        name,
-                        f"{stats['zero_area_tris']} zero-area/degenerate triangles in float32 precision.",
-                        "Call mesh.repair() or increase tiny bevel/pole clearance.",
-                    )
-                )
-            if int(stats["open_edges"]) > 0:
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "OPEN_EDGES",
-                        name,
-                        f"{stats['open_edges']} open boundary edges (holes — not watertight!).",
-                        "Use decal_plate()/plane(..., thickness=0.001) instead of 0-thickness plane(), or call mesh.repair().",
-                    )
-                )
+    total_triangles = scene.total_triangles()
+    if not total_triangles:
+        issues.append(AuditIssue("ERROR", "EMPTY_SCENE", "<scene>", "Scene has no triangles."))
 
-    if check_grounding and len(bounds_map) > 0 and abs(float(bmin[1])) > 0.02 * scene_scale:
+    if check_grounding and total_triangles > 0 and abs(float(bmin[1])) > 0.02 * scene_scale:
         issues.append(
             AuditIssue(
                 "WARN",
@@ -251,6 +267,7 @@ def audit_scene(
     adj: dict[str, set[str]] = {n: set() for n in bounds_map}
     nearest_dist: dict[str, tuple[float, str]] = {n: (float("inf"), "") for n in bounds_map}
     near_gap_candidates: list[tuple[str, str, float, bool]] = []
+    unsure: list[tuple[str, str, float, bool]] = []
 
     valid_names = list(bounds_map.keys())
     for i in range(len(valid_names)):
@@ -272,10 +289,7 @@ def audit_scene(
             if box_d > g_tol * 1.5:
                 continue
 
-            # Surface-to-surface proximity via KDTree
-            d_ab = float(tree_map[nb].query(pts_map[na], k=1)[0].min())
-            d_ba = float(tree_map[na].query(pts_map[nb], k=1)[0].min())
-            surf_d = min(d_ab, d_ba)
+            surf_d = float(nearest(pts_map[na], pts_map[nb]).min())
 
             if surf_d < nearest_dist[na][0]:
                 nearest_dist[na] = (surf_d, nb)
@@ -297,15 +311,11 @@ def audit_scene(
             # Check deep true interior penetration if undeclared and AABBs strongly overlap
             severe_clip = False
             if not declared and ov_ratio > 0.12 and ov_depth > c_tol:
-                tma, tmb = tm_map[na], tm_map[nb]
-                if tma.is_watertight and tmb.is_watertight:
-                    probe = pts_map[na][::4] if len(pts_map[na]) > 32 else pts_map[na]
-                    try:
-                        inside_ratio = float(np.mean(tmb.contains(probe)))
-                        if inside_ratio > 0.18:
-                            severe_clip = True
-                    except Exception:
-                        pass
+                sa, sb = solid_map[na], solid_map[nb]
+                if is_closed(sa[1]) and is_closed(sb[1]):
+                    severe_clip = _has_interior_overlap(pts_map[na], sb, (b0, b1)) or _has_interior_overlap(
+                        pts_map[nb], sa, (a0, a1)
+                    )
 
             if severe_clip:
                 adj[na].add(nb)
@@ -325,8 +335,26 @@ def audit_scene(
                 adj[nb].add(na)
                 rel = "ATTACHED" if declared else "CONTACT"
                 contacts.append(ContactEdge(na, nb, rel, surf_d, declared))
-            elif surf_d <= g_tol and not ("decorative" in pa.tags or "decorative" in pb.tags):
-                near_gap_candidates.append((na, nb, surf_d, declared))
+            else:
+                unsure.append((na, nb, surf_d, declared))
+
+    # Samples miss the middle of large flat faces. Measure to the real triangles, but only where a part still looks loose.
+    group = _group_ids(adj)
+    for na, nb, surf_d, declared in sorted(unsure, key=lambda c: c[2]):
+        if group[na] == group[nb]:
+            continue
+        gap = min(surf_d, _exact_gap(solid_map[na], solid_map[nb], g_tol), _exact_gap(solid_map[nb], solid_map[na], g_tol))
+        for one, other in ((na, nb), (nb, na)):
+            if gap < nearest_dist[one][0]:
+                nearest_dist[one] = (gap, other)
+        if gap <= c_tol:
+            adj[na].add(nb)
+            adj[nb].add(na)
+            contacts.append(ContactEdge(na, nb, "ATTACHED" if declared else "CONTACT", gap, declared))
+            old, new = group[nb], group[na]
+            group = {n: new if g == old else g for n, g in group.items()}
+        elif gap <= g_tol and not ({"decorative"} & (scene.parts[na].tags | scene.parts[nb].tags)):
+            near_gap_candidates.append((na, nb, gap, declared))
 
     # Compute connected components once, then evaluate NEAR_GAP & FLOATING cleanly
     comp_id: dict[str, int] = {}
@@ -346,9 +374,13 @@ def audit_scene(
             stack.extend(adj[cur] - comp)
         components.append(comp)
 
-    # Filter NEAR_GAP: only warn when two nearby parts are NOT connected in the same assembly component!
+    # Only warn about parts that are not already connected, and once per loose piece: at its smallest gap.
+    near_gap_candidates.sort(key=lambda c: c[2])
+    told: set[frozenset[int]] = set()
     for na, nb, surf_d, declared in near_gap_candidates:
-        if comp_id.get(na) != comp_id.get(nb):
+        pair = frozenset((comp_id[na], comp_id[nb]))
+        if len(pair) == 2 and pair not in told:
+            told.add(pair)
             contacts.append(ContactEdge(na, nb, "NEAR_GAP", surf_d, declared))
             issues.append(
                 AuditIssue(
@@ -392,14 +424,11 @@ def audit_scene(
         scene_name=scene.name,
         part_count=len(scene.parts),
         instance_group_count=len(scene.instances),
-        total_triangles=scene.total_triangles(),
+        total_triangles=total_triangles,
         dims_whd=(float(dims[0]), float(dims[1]), float(dims[2])),
         min_y=float(bmin[1]),
         watertight_parts=watertight_count,
-        open_edges=total_open,
-        non_manifold_edges=total_nm,
-        inverted_edges=total_inv,
-        zero_area_tris=total_zero,
+        **mesh_health,
         issues=issues,
         contacts=contacts,
     )

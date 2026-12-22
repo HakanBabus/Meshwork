@@ -6,10 +6,12 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 import trimesh
 
 from meshwork import (
     Curve3D,
+    MeshData,
     Profile2D,
     SDF,
     Scene,
@@ -18,6 +20,7 @@ from meshwork import (
     capsule,
     csg_hull,
     csg_subtract,
+    csg_union,
     cylinder,
     deform_bend,
     deform_bulge,
@@ -81,6 +84,32 @@ def test_curves_sweep_loft_revolve_csg():
 
     hl = csg_hull(box(0.1, 0.1, 0.1), box(0.1, 0.1, 0.1).translate(0.2, 0.2, 0))
     assert hl.is_watertight
+
+
+@pytest.mark.parametrize("operation", [csg_subtract, csg_union])
+def test_csg_rejects_empty_operand(operation):
+    empty = MeshData(vertices=np.empty((0, 3)), faces=np.empty((0, 3), dtype=np.int32))
+    with pytest.raises(ValueError, match="nonempty manifold solid"):
+        operation(box(), empty)
+
+
+def test_csg_repairs_inconsistent_operand_winding():
+    base, cutter = box(), cylinder(0.15, 2.0)
+    cutter.faces[0] = cutter.faces[0, ::-1]
+    result = csg_subtract(base, cutter)
+    assert result.topology_stats()["watertight"]
+    assert result.volume == pytest.approx(base.volume - cylinder(0.15, 1.0).volume, abs=1e-6)
+
+
+@pytest.mark.parametrize("order", [("outer", "inner"), ("inner", "outer")])
+def test_audit_detects_containment_in_either_part_order(order):
+    scene = Scene("embedded part")
+    meshes = {"outer": box(2, 2, 2), "inner": box(1, 1, 1)}
+    for name in order:
+        scene.add(name, meshes[name])
+    assert any(issue.code == "UNINTENDED_OVERLAP" for issue in scene.audit().issues)
+    scene.allow_overlap("outer", "inner")
+    assert scene.audit().passed
 
 
 def test_modifiers_subdiv_displace_sdf():
@@ -182,6 +211,9 @@ scene.ground_all(0.0)
     # Surgical edit + undo
     ed = mgr.edit("move", part="cap", params={"dy": 0.25}, session="t1")
     assert "FLOATING" in ed
+    blocked = tmp_path / "blocked.glb"
+    assert "EXPORT BLOCKED" in mgr.export(str(blocked), session="t1", strict=True)
+    assert not blocked.exists()
     un = mgr.edit("undo", session="t1")
     assert "UNDONE" in un
     aud = mgr.inspect("audit", session="t1")
@@ -190,9 +222,29 @@ scene.ground_all(0.0)
     # Render + export via session manager
     r_msg = mgr.render(mode="pbr", out_path=str(tmp_path / "mcp.png"), session="t1")
     assert "RENDERED" in r_msg and (tmp_path / "mcp.png").exists()
-    e_msg = mgr.export(str(tmp_path / "mcp.glb"), write_viewer=True, session="t1")
+    e_msg = mgr.export(str(tmp_path / "mcp.glb"), write_viewer=True, session="t1", strict=True)
     assert "EXPORTED" in e_msg and (tmp_path / "mcp.glb").exists() and (tmp_path / "mcp.html").exists()
 
     # Rollback on syntax/runtime error
     err = mgr.run_code("1 / 0", session="t1", mode="patch")
     assert "rolled back" in err
+
+
+def test_mcp_rejected_patch_preserves_revision_and_scene_history():
+    mgr = SessionManager()
+    assert "OK rev=1" in mgr.run_code("base = scene.add('base', box())", strict=True)
+    mgr.edit("move", part="base", params={"dx": 1})
+    assert mgr.edit("undo") == "UNDONE -> rev=3"
+
+    rejected = mgr.run_code("base.translate(2, 0, 0)\nscene.add('open', plane(1, 1))", mode="patch", strict=True)
+    assert "AUDIT REJECTED (rolled back to rev 3)" in rejected and "OPEN_EDGES" in rejected
+    assert set(mgr.get().scene.parts) == {"base"}
+    assert mgr.get().scene.parts["base"].center[0] == 0.0
+    assert mgr.edit("redo") == "REDONE -> rev=4"
+    assert mgr.get().scene.parts["base"].center[0] == 1.0
+
+    failed = mgr.run_code("base.translate(4, 0, 0)\n1/0", mode="patch")
+    assert "ERROR (rolled back to rev 4)" in failed
+    assert mgr.edit("redo") == "Nothing to redo."
+    assert "OK rev=5" in mgr.run_code("base.translate(1, 0, 0)", mode="patch", strict=True)
+    assert mgr.get().scene.parts["base"].center[0] == 2.0

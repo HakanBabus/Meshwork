@@ -1,4 +1,4 @@
-"""6-tool MCP Server (`meshwork-mcp` v0.2.1) with deep multi-scale visual/raycast inspection, persistent sessions & undo/redo."""
+"""7-tool MCP Server (`meshwork-mcp`) with deep multi-scale visual/raycast inspection, persistent sessions & undo/redo."""
 
 from __future__ import annotations
 
@@ -18,23 +18,42 @@ except ImportError:
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 
 import meshwork as mw
+
 from .docs_catalog import get_docs
+from .forge import run_forge
 from .io.viewer import write_html_viewer
 from .scene.scene import Scene
+
+
+@dataclass
+class _SceneSnapshot:
+    scene: Scene
+    namespace: dict[str, Any]
 
 
 @dataclass
 class _SessionState:
     scene: Scene = field(default_factory=lambda: Scene("session"))
     namespace: dict[str, Any] = field(default_factory=dict)
-    undo_stack: list[Scene] = field(default_factory=list)
-    redo_stack: list[Scene] = field(default_factory=list)
+    undo_stack: list[_SceneSnapshot] = field(default_factory=list)
+    redo_stack: list[_SceneSnapshot] = field(default_factory=list)
     revision: int = 0
     last_render_rev: int = -1
     render_dir: Path = field(default_factory=lambda: Path(tempfile.mkdtemp(prefix="meshwork_mcp_")))
 
-    def checkpoint(self) -> None:
-        self.undo_stack.append(copy.deepcopy(self.scene))
+    def snapshot(self) -> _SceneSnapshot:
+        memo: dict[int, Any] = {}
+        scene = copy.deepcopy(self.scene, memo)
+        # Preserve top-level aliases to the scene and its parts in the snapshot.
+        namespace = {key: memo.get(id(value), value) for key, value in self.namespace.items()}
+        return _SceneSnapshot(scene, namespace)
+
+    def restore(self, snapshot: _SceneSnapshot) -> None:
+        self.scene = snapshot.scene
+        self.namespace = snapshot.namespace
+
+    def checkpoint(self, previous: _SceneSnapshot) -> None:
+        self.undo_stack.append(previous)
         if len(self.undo_stack) > 15:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
@@ -42,16 +61,16 @@ class _SessionState:
     def undo(self) -> bool:
         if not self.undo_stack:
             return False
-        self.redo_stack.append(copy.deepcopy(self.scene))
-        self.scene = self.undo_stack.pop()
+        self.redo_stack.append(self.snapshot())
+        self.restore(self.undo_stack.pop())
         self.revision += 1
         return True
 
     def redo(self) -> bool:
         if not self.redo_stack:
             return False
-        self.undo_stack.append(copy.deepcopy(self.scene))
-        self.scene = self.redo_stack.pop()
+        self.undo_stack.append(self.snapshot())
+        self.restore(self.redo_stack.pop())
         self.revision += 1
         return True
 
@@ -79,10 +98,11 @@ class SessionManager:
         session: str = "default",
         mode: str = "replace",
         auto_audit: bool = True,
+        strict: bool = False,
     ) -> str:
         st = self.get(session)
         t0 = time.perf_counter()
-        st.checkpoint()
+        previous = st.snapshot()
         try:
             if mode == "replace":
                 ns = self._base_globals()
@@ -103,18 +123,23 @@ class SessionManager:
             if not isinstance(new_scene, Scene):
                 raise RuntimeError("Script must populate `scene = Scene(...)` or return a Scene from `build()`.")
 
+            report = new_scene.audit() if auto_audit or strict else None
+            if strict and report is not None and not report.passed:
+                st.restore(previous)
+                return f"AUDIT REJECTED (rolled back to rev {st.revision})\n{report.to_compact_text()}"
             st.scene = new_scene
             st.namespace = {k: v for k, v in ns.items() if not k.startswith("__")}
+            st.checkpoint(previous)
             st.revision += 1
         except Exception as exc:
-            st.undo()
+            st.restore(previous)
             tb = traceback.format_exc().splitlines()[-4:]
             return f"ERROR (rolled back to rev {st.revision}): {exc}\n" + "\n".join(tb)
 
         ms = (time.perf_counter() - t0) * 1000.0
         header = f"OK rev={st.revision} ({ms:.0f}ms)"
-        if auto_audit:
-            return f"{header}\n{st.scene.audit().to_compact_text()}"
+        if report is not None:
+            return f"{header}\n{report.to_compact_text()}"
         return f"{header}\n{st.scene.summary()}"
 
     def inspect(
@@ -136,6 +161,8 @@ class SessionManager:
             return f"[rev={st.revision} render={stale}]\n{sc.audit().to_compact_text(include_contacts=False)}"
         if act == "contacts":
             return f"[rev={st.revision} render={stale}]\n{sc.audit().to_compact_text(include_contacts=True)}"
+        if act == "critique":
+            return sc.critique().to_text(limit=12)
         if act == "part":
             return json.dumps(sc.query(target), indent=2)
         if act == "instances":
@@ -161,7 +188,7 @@ class SessionManager:
             return json.dumps({"part": target, "sockets": out}, indent=2)
         if act == "measure":
             return json.dumps(sc.measure(target, target_b), indent=2)
-        return "Unknown inspect action. Use: summary|audit|contacts|part|instances|region|raycast|sockets|measure"
+        return "Unknown inspect action. Use: summary|audit|critique|contacts|part|instances|region|raycast|sockets|measure"
 
     def render(
         self,
@@ -185,7 +212,11 @@ class SessionManager:
         st = self.get(session)
         t0 = time.perf_counter()
         target_p = Path(out_path) if out_path else (st.render_dir / f"{st.scene.name}_r{st.revision}_{mode}.png")
-        if mode == "camera":
+        if mode == "photo":
+            saved = st.scene.photo(
+                target_p, eye=eye, target=target, fov=fov, focus=focus or None, zoom=zoom, lighting=lighting, hide=hide, solo=solo
+            )
+        elif mode == "camera":
             if not eye or not target:
                 raise ValueError("mode='camera' requires `eye` and `target` 3D coordinates.")
             saved = st.scene.render_camera(
@@ -228,7 +259,7 @@ class SessionManager:
         if act == "redo":
             return f"REDONE -> rev={st.revision}" if st.redo() else "Nothing to redo."
 
-        st.checkpoint()
+        previous = st.snapshot()
         try:
             sc = st.scene
             if act == "move":
@@ -268,16 +299,22 @@ class SessionManager:
                 sc._resolve_part(part).material = fn(**m_kwargs)
             else:
                 raise ValueError(f"Unknown edit action '{action}'")
+            report = sc.audit()
+            st.checkpoint(previous)
             st.revision += 1
         except Exception as exc:
-            st.undo()
+            st.restore(previous)
             return f"EDIT ERROR (rolled back): {exc}"
 
-        return f"EDITED {action}({part}) rev={st.revision}\n{st.scene.audit().to_compact_text()}"
+        return f"EDITED {action}({part}) rev={st.revision}\n{report.to_compact_text()}"
 
-    def export(self, out_path: str, write_viewer: bool = False, session: str = "default") -> str:
+    def export(self, out_path: str, write_viewer: bool = False, session: str = "default", strict: bool = False) -> str:
         st = self.get(session)
         t0 = time.perf_counter()
+        if strict:
+            report = st.scene.audit()
+            if not report.passed:
+                return f"EXPORT BLOCKED by audit\n{report.to_compact_text()}"
         saved = st.scene.export(out_path)
         kb = saved.stat().st_size / 1024.0
         msg = f"EXPORTED {saved.resolve()} ({kb:.1f} KB in {(time.perf_counter() - t0)*1000:.0f}ms)"
@@ -292,9 +329,9 @@ mcp = _MCPServer("meshwork")
 
 
 @mcp.tool()
-def scene_run(code: str, session: str = "default", mode: str = "replace", auto_audit: bool = True) -> str:
-    """Execute Meshwork Python code to build (`replace`) or incrementally refine (`patch`) a scene. Auto-rolls back on error and runs audit."""
-    return _MANAGER.run_code(code=code, session=session, mode=mode, auto_audit=auto_audit)
+def scene_run(code: str, session: str = "default", mode: str = "replace", auto_audit: bool = True, strict: bool = False) -> str:
+    """Execute Meshwork Python (`replace` or `patch`). Strict mode also rolls back scene edits on audit warnings or errors."""
+    return _MANAGER.run_code(code=code, session=session, mode=mode, auto_audit=auto_audit, strict=strict)
 
 
 @mcp.tool()
@@ -305,7 +342,7 @@ def scene_inspect(
     params: dict[str, Any] | None = None,
     session: str = "default",
 ) -> str:
-    """Deep spatial inspection: summary | audit | contacts | part | instances | region | raycast | sockets | measure."""
+    """Deep spatial inspection: summary | audit | critique | contacts | part | instances | region | raycast | sockets | measure."""
     return _MANAGER.inspect(action=action, target=target, target_b=target_b, params=params, session=session)
 
 
@@ -328,7 +365,7 @@ def scene_render(
     out_path: str = "",
     session: str = "default",
 ) -> str:
-    """Render HD GPU visual checks: pbr | part_id | wireframe | xray | closeup | isolate | catalog | slice | minimap | hero | camera | tour. Supports hide/solo wildcards and studio/daylight/golden_hour/night_stadium lighting."""
+    """Render HD GPU visual checks: pbr | part_id | wireframe | xray | closeup | isolate | catalog | slice | minimap | hero | camera | tour | photo (path traced, final quality). Lighting: studio, studio_dark, studio_white, daylight, overcast, golden_hour, evening, night_stadium."""
     return _MANAGER.render(
         mode=mode,
         layout=layout,
@@ -361,15 +398,21 @@ def scene_edit(
 
 
 @mcp.tool()
-def scene_export(out_path: str, write_viewer: bool = False, session: str = "default") -> str:
-    """Export current scene to .glb/.gltf/.obj/.stl/.ply and optionally create a standalone interactive HTML viewer."""
-    return _MANAGER.export(out_path=out_path, write_viewer=write_viewer, session=session)
+def scene_export(out_path: str, write_viewer: bool = False, session: str = "default", strict: bool = False) -> str:
+    """Export the scene (.glb/.gltf/.obj/.stl/.ply/.3mf/.usdz/.step). Strict mode blocks output on audit warnings or errors."""
+    return _MANAGER.export(out_path=out_path, write_viewer=write_viewer, session=session, strict=strict)
 
 
 @mcp.tool()
 def scene_docs(topic: str = "overview") -> str:
     """On-demand API & high-craft reference: overview | craft | primitives | curves | modifiers | materials | kits | sockets | terrain | control | examples."""
     return get_docs(topic)
+
+
+@mcp.tool()
+def forge(directory: str) -> str:
+    """Start here for a finished model. Checks one build folder gate by gate and returns the single NEXT step. Call until SHIPPED."""
+    return run_forge(directory)[1]
 
 
 def main() -> None:

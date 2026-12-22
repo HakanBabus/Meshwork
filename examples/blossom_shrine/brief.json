@@ -1,0 +1,23 @@
+{
+  "subject": "Game environment diorama: small Shinto hokora shrine with a myojin torii under a cherry tree (original design)",
+  "sources": [
+    "https://projects.mcah.columbia.edu/jaanus/node/2276 (myojin torii: two pillars, kasagi with upturned ends, shimaki, nuki, gakuzuka, kusabi wedges)",
+    "https://sean-reid.github.io/bananas-for-scale/thing/standard-torii-gate/ (common myojin gate about 3.4 m tall, 3.6 m wide)",
+    "https://en.wikipedia.com/wiki/Stone_lantern (hoju, kasa, hibukuro, chudai, sao, kiso)",
+    "assumption: hokora body about 1.1 m wide on a stone plinth, cypress-bark roof, about 2.6 m to the ridge",
+    "assumption: garden lanterns about 1.6 m tall"
+  ],
+  "size_m": {"w": 7.6, "h": 6.2, "d": 7.6, "tol": 0.06},
+  "parts": {
+    "silhouette": ["island", "torii_pillars", "torii_kasagi", "shrine_roof", "cherry_foliage"],
+    "structure": ["torii_nuki", "torii_bases", "shrine_plinth", "shrine_body", "shrine_doors", "shrine_steps", "path_stones", "cherry_trunk"],
+    "detail": ["torii_plaque", "torii_wedges", "shrine_fittings", "shimenawa", "shide", "offering_box", "lantern_stone_*", "lantern_glow_*", "grass", "rocks", "petals"]
+  },
+  "materials": ["vermilion lacquer", "black lacquer", "weathered granite", "cypress wood", "brass fittings", "straw rope", "glowing paper", "moss and soil"],
+  "triangle_budget": 150000,
+  "checks": [{"part": "torii_kasagi", "axis": "w", "expect": 3.6, "tol": 0.05}],
+  "closeup": "shrine_doors",
+  "lighting": "golden_hour",
+  "reference_image": "",
+  "waive": {}
+}

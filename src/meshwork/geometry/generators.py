@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Callable, Sequence
 
 import numpy as np
@@ -10,7 +11,26 @@ import numpy as np
 from ..core.curves import Curve3D, CurveFrame
 from ..core.math3d import Vec3Like, as_vec3
 from ..core.mesh import MeshData, make_socket
-from ..core.profiles import Profile2D
+from ..core.profiles import Profile2D, triangulate_rings
+
+
+def _miter_offset(ring: np.ndarray, distance: float) -> np.ndarray | None:
+    """Move every edge of a ring to its left by `distance`, keeping the vertex count. None if an edge would flip."""
+    edge = np.roll(ring, -1, axis=0) - ring
+    length = np.linalg.norm(edge, axis=1, keepdims=True)
+    if float(length.min()) < 1e-12:
+        return None
+    edge = edge / length
+    left = np.column_stack([-edge[:, 1], edge[:, 0]])
+    prev = np.roll(left, 1, axis=0)
+    denom = 1.0 + np.einsum("ij,ij->i", left, prev)
+    if float(denom.min()) < 0.12:
+        return None
+    out = ring + distance * (left + prev) / denom[:, None]
+    moved = np.roll(out, -1, axis=0) - out
+    if np.any(np.einsum("ij,ij->i", moved, edge) < 0.02 * length[:, 0]):
+        return None
+    return out
 
 
 def extrude(
@@ -36,7 +56,21 @@ def extrude(
     # Build vertical stations (y, scale_factor, inset_offset)
     stations: list[tuple[float, float, float]] = []
     b = min(float(bevel), h * 0.45) if bevel > 1e-7 else 0.0
-    if b > 0.0 and len(profile.holes) == 0:
+    if b > 0.0 and profile.holes:  # both sides of a thin wall are beveled, so each may use under half of it
+        from shapely import LinearRing
+
+        loops = [LinearRing(ring) for ring in rings]
+        b = min([b] + [0.45 * loops[i].distance(loops[j]) for i in range(len(loops)) for j in range(i)])
+    mitered = b > 0.0 and all(_miter_offset(ring, b) is not None for ring in rings)
+    if b > 0.0 and profile.holes and not mitered:
+        for _ in range(12):  # tight corners inside a cut-out: use the largest bevel that still fits
+            b *= 0.7
+            if all(_miter_offset(ring, b) is not None for ring in rings):
+                mitered = True
+                break
+        else:
+            b = 0.0
+    if b > 0.0:
         bs = max(int(bevel_segs), 1)
         for i in range(bs + 1):
             a = -math.pi * 0.5 + (math.pi * 0.5) * (i / bs)
@@ -73,7 +107,9 @@ def extrude(
         station_rings = []
         for ri, r_pts in enumerate(rings):
             pts2 = r_pts.copy()
-            if inset > 1e-8 and ri == 0:
+            if inset > 0.0 and mitered:
+                pts2 = _miter_offset(r_pts, inset)
+            elif inset > 1e-8 and ri == 0:
                 try:
                     shrunk = profile.offset(-inset)
                     pts2 = shrunk.resample(len(r_pts)).points
@@ -108,21 +144,13 @@ def extrude(
             pts3 = all_verts[base : base + m]
             ring_2d_list.append(np.column_stack([pts3[:, 0], pts3[:, 2]]))
             global_ids.extend(range(base, base + m))
-        # Use Profile2D triangulate directly
-        p_cap = Profile2D(ring_2d_list[0], holes=tuple(ring_2d_list[1:]))
-        # Map triangulate ring ordering directly onto global vertex indices
-        import mapbox_earcut as earcut
-
-        flat_2d = np.vstack(ring_2d_list).astype(np.float64)
-        ring_ends = np.cumsum([len(r) for r in ring_2d_list], dtype=np.uint32)
-        tris = earcut.triangulate_float64(flat_2d, ring_ends).reshape(-1, 3)
+        tris = triangulate_rings(ring_2d_list)
         g = np.asarray(global_ids, dtype=np.int32)
         for t in tris:
             if flip:
                 faces_list.append([int(g[t[0]]), int(g[t[2]]), int(g[t[1]])])
             else:
                 faces_list.append([int(g[t[0]]), int(g[t[1]]), int(g[t[2]])])
-        _ = p_cap  # keep reference clean
 
     _cap_station(0, flip=False)
     _cap_station(len(stations) - 1, flip=True)
@@ -140,20 +168,29 @@ def revolve(
     cap_ends: bool = True,
     crease_angle: float = 42.0,
 ) -> MeshData:
-    """Lathe a sequence of (radius, y) points around the Y axis with exact single-vertex axis poles (zero degenerate tris!)."""
+    """Lathe a sequence of (radius, y) points around the Y axis with exact single-vertex axis poles (zero degenerate tris!).
+
+    A profile whose last point repeats the first is a closed section: it makes a ring, with no end caps.
+    """
     pts = np.asarray(profile_rz, dtype=np.float64).reshape(-1, 2)
     if len(pts) < 2:
         raise ValueError("revolve requires at least 2 (radius, y) points")
     segs = max(int(segments), 6)
     full = abs(angle_deg - 360.0) < 1e-4
+    closed = full and len(pts) > 3 and bool(np.allclose(pts[0], pts[-1])) and float(pts[:, 0].min()) > 0.0
+    if closed:
+        cap_ends = False
+        x, y = pts[:, 0], pts[:, 1]
+        if float(np.sum(x[:-1] * y[1:] - x[1:] * y[:-1])) < 0.0:
+            pts = pts[::-1]  # counter-clockwise sections face outwards
     n_ang = segs if full else segs + 1
     angles = np.linspace(0.0, math.radians(angle_deg), n_ang, endpoint=not full)
 
     # Detect true axis-pole endpoints (r <= 1e-3 * max_r) so they collapse cleanly to 1 pole vertex instead of N coincident verts!
     max_r = max(float(np.max(pts[:, 0])), 1e-6)
     pole_tol = max(1e-5, max_r * 1e-3)
-    has_bot_pole = full and (pts[0, 0] <= pole_tol)
-    has_top_pole = full and (pts[-1, 0] <= pole_tol)
+    has_bot_pole = full and not closed and (pts[0, 0] <= pole_tol)
+    has_top_pole = full and not closed and (pts[-1, 0] <= pole_tol)
 
     inner_start = 1 if has_bot_pole else 0
     inner_end = len(pts) - 1 if has_top_pole else len(pts)
@@ -250,14 +287,26 @@ def sweep(
     samples: int | None = None,
     cap: bool = True,
     crease_angle: float = 48.0,
+    up: Vec3Like | None = None,
 ) -> MeshData:
     """Sweep a 2D Profile2D along a 3D Curve3D using twist-free Parallel Transport Frames.
+
+    Pass `up=(0, 1, 0)` to keep profile y pointing up and profile x sideways, for beams, rails, and mouldings.
 
     `scale_fn(t)` can return a scalar `s` or `(sx, sy)` for t in [0, 1].
     Automatically attaches `start`, `mid`, and `end` sockets!
     """
     n_samples = len(curve.points) if samples is None else max(int(samples), 3)
     frames = curve.sample_frames(n_samples)
+    if up is not None:
+        upright = []
+        for fr in frames:
+            y = as_vec3(up) - fr.tangent * float(np.dot(as_vec3(up), fr.tangent))
+            if np.linalg.norm(y) < 1e-3:
+                raise ValueError("sweep(up=...) cannot follow a curve that runs parallel to `up`.")
+            y = y / np.linalg.norm(y)
+            upright.append(replace(fr, normal=np.cross(y, fr.tangent), binormal=y))
+        frames = upright
     base_pts = profile.points  # (M, 2)
     m = len(base_pts)
 

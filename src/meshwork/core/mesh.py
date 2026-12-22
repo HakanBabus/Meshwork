@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 import numpy as np
-import trimesh
 
 from .math3d import (
     Vec3Like,
@@ -19,6 +18,17 @@ from .math3d import (
     orthonormal_basis,
     transform_points,
 )
+from .topology import (
+    LazyModule,
+    edge_groups,
+    face_shells,
+    fill_small_holes,
+    is_closed,
+    orient,
+    weld,
+)
+
+trimesh = LazyModule("trimesh")
 
 
 @dataclass(frozen=True)
@@ -150,8 +160,7 @@ class MeshData:
     def is_watertight(self) -> bool:
         if len(self.faces) < 4:
             return False
-        tm = self.to_trimesh(process=True)
-        return bool(tm.is_watertight)
+        return is_closed(weld(self.vertices, self.faces)[1])
 
     # --- Semantic Sockets ---
     def with_socket(
@@ -260,8 +269,7 @@ class MeshData:
         if not np.all(valid):
             out.faces = f[valid]
         if len(out.faces) >= 4 and out.signed_volume < -1e-12:
-            tm = trimesh.Trimesh(vertices=out.vertices, faces=out.faces, process=True)
-            if tm.is_watertight and tm.volume < 0.0:
+            if is_closed(weld(out.vertices, out.faces)[1]):
                 out.faces = out.faces[:, [0, 2, 1]]
         return out
 
@@ -284,8 +292,8 @@ class MeshData:
         zero_area = int(np.sum(areas < 1e-10))
 
         # Weld spatially coincident float32 vertices (exact STL/GLB validator behavior)
-        tm = trimesh.Trimesh(vertices=v32, faces=f, process=True)
-        if len(tm.faces) == 0:
+        wf = weld(v32, f)[1]
+        if len(wf) == 0:
             return {
                 "faces": 0,
                 "open_edges": 0,
@@ -295,29 +303,15 @@ class MeshData:
                 "shells": 0,
                 "watertight": False,
             }
-        dir_edges = tm.edges  # (3F, 2) directed half-edges
-        undir = np.sort(dir_edges, axis=1)
-        _, inv, counts = np.unique(undir, axis=0, return_inverse=True, return_counts=True)
-        open_edges = int(np.sum(counts == 1))
-        non_manifold_edges = int(np.sum(counts > 2))
-
-        # Count inverted shared edges: pairs of faces traversing an interior edge in the SAME direction
-        inverted_edges = 0
-        two_mask = counts == 2
-        if np.any(two_mask):
-            # Sort half-edges by undirected edge id
-            order = np.argsort(inv, kind="mergesort")
-            inv_s = inv[order]
-            de_s = dir_edges[order]
-            starts = np.nonzero(np.concatenate([[True], inv_s[1:] != inv_s[:-1]]))[0]
-            pair_starts = starts[two_mask]
-            same_dir = (de_s[pair_starts, 0] == de_s[pair_starts + 1, 0]) & (de_s[pair_starts, 1] == de_s[pair_starts + 1, 1])
-            inverted_edges = int(np.sum(same_dir))
-
-        shells = int(len(trimesh.graph.connected_components(tm.face_adjacency, nodes=np.arange(len(tm.faces))))) if len(tm.faces) > 0 else 0
+        directed, _, start, uses = edge_groups(wf)
+        open_edges = int(np.sum(uses == 1))
+        non_manifold_edges = int(np.sum(uses > 2))
+        pair = start[uses == 2]
+        inverted_edges = int(np.sum(directed[pair, 0] == directed[pair + 1, 0]))  # both faces run the same way
+        shells = int(face_shells(wf).max()) + 1
         watertight = (open_edges == 0) and (non_manifold_edges == 0) and (inverted_edges == 0) and (zero_area == 0)
         return {
-            "faces": int(len(tm.faces)),
+            "faces": int(len(wf)),
             "open_edges": open_edges,
             "non_manifold_edges": non_manifold_edges,
             "inverted_edges": inverted_edges,
@@ -333,9 +327,7 @@ class MeshData:
         v = np.asarray(self.vertices, dtype=np.float32).astype(np.float64)
         f = np.asarray(self.faces, dtype=np.int32)
         # First exact float32 position weld (no grid-boundary straddling)
-        tm0 = trimesh.Trimesh(vertices=v, faces=f, process=True)
-        v = np.asarray(tm0.vertices, dtype=np.float64)
-        f = np.asarray(tm0.faces, dtype=np.int32)
+        v, f = weld(v, f)
 
         # Collapse connected micro-edges (< weld_tol) via union-find:
         # Collapses legacy micro-ring bevel caps cleanly to 1 apex vertex with ZERO open holes and
@@ -363,23 +355,13 @@ class MeshData:
                 f = f[valid]
 
         v32 = v.astype(np.float32).astype(np.float64)
-        tm = trimesh.Trimesh(vertices=v32, faces=f, process=True)
-        if len(tm.faces) >= 4:
-            try:
-                trimesh.repair.fill_holes(tm)
-            except Exception:
-                pass
-            try:
-                trimesh.repair.fix_winding(tm)
-                trimesh.repair.fix_inversion(tm)
-            except Exception:
-                pass
-            if tm.is_watertight and tm.volume < 0.0:
-                tm.invert()
+        v32, f = weld(v32, f)
+        if len(f) >= 4:
+            f = orient(v32, fill_small_holes(f))
 
         out = MeshData(
-            vertices=np.asarray(tm.vertices, dtype=np.float64),
-            faces=np.asarray(tm.faces, dtype=np.int32),
+            vertices=v32,
+            faces=f,
             crease_angle=self.crease_angle,
             uv_mode="box" if self.uv_mode == "preserve" else self.uv_mode,
             uv_scale=self.uv_scale,
@@ -605,6 +587,7 @@ class MeshData:
             span = np.maximum(bmax - bmin, 1e-6)
             u = (corner_pos[:, 0] - bmin[0]) / span[0]
             # Standard OpenGL/glTF bottom-left convention: -Z (North/Top) -> v=1, +Z (South/Bottom) -> v=0
+            u = np.where(cross[corner_face_idx][:, 1] < 0.0, 1.0 - u, u)  # undersides read left to right too
             v = 1.0 - (corner_pos[:, 2] - bmin[2]) / span[2]
             corner_uvs = (np.column_stack([u, v]) * scale).astype(np.float32)
         elif mode == "cylindrical":

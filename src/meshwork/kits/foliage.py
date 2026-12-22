@@ -1,4 +1,4 @@
-"""Realistic multi-branch procedural trees & organic natural assets (no crude cones or flat pancakes!)."""
+"""Trees, bushes, grass, and rocks. Every leaf is a closed solid, so the results stay watertight."""
 
 from __future__ import annotations
 
@@ -12,7 +12,54 @@ from ..core.profiles import Profile2D
 from ..geometry.generators import sweep, tube_along_curve
 from ..geometry.modifiers import displace
 from ..geometry.primitives import sphere
-from ..materials.pbr import Material, mat_bark, mat_foliage
+from ..materials.pbr import Material, mat_bark, mat_stone
+
+Pieces = list[tuple[str, MeshData, Material]]
+
+# Shaded and sunlit leaf colours.
+LEAF_COLORS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
+    "summer": ((0.21, 0.33, 0.12), (0.56, 0.70, 0.25)),
+    "autumn": ((0.52, 0.20, 0.08), (0.95, 0.60, 0.17)),
+    "blossom": ((0.78, 0.45, 0.54), (1.00, 0.86, 0.90)),
+    "pine": ((0.13, 0.25, 0.17), (0.36, 0.51, 0.29)),
+    "grass": ((0.24, 0.36, 0.12), (0.60, 0.70, 0.29)),
+}
+
+
+def mat_leaves(name: str = "leaves") -> Material:
+    """Leaf material that takes its colour from each leaf."""
+    return Material(name=name, base_color=(1.0, 1.0, 1.0, 1.0), roughness=0.62, use_vertex_colors=True)
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+def _leaves(base: np.ndarray, direction: np.ndarray, up: np.ndarray, length: np.ndarray, width: np.ndarray, light: np.ndarray, colors: str, rng: np.random.Generator) -> MeshData:
+    """One folded leaf per row: a thin tetrahedron with the midrib below and the two edges above."""
+    d = _unit(direction)
+    side = _unit(np.cross(d, up) + 1e-9)
+    n = np.cross(side, d)
+    length, width = length[:, None], width[:, None]
+    middle = base + d * length * 0.42 + n * width * 0.22
+    tip = base + d * length - n * length * 0.08
+    verts = np.stack([base, tip, middle - side * width * 0.5, middle + side * width * 0.5], axis=1)
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    a, b, c, e = verts[0]
+    if np.dot(np.cross(b - a, c - a), e - a) > 0:  # face away from the fourth corner
+        faces = faces[:, ::-1]
+    dark, bright = (np.array(x) for x in LEAF_COLORS[colors])
+    t = np.clip(light + rng.normal(0.0, 0.13, len(base)), 0.0, 1.0)[:, None]
+    rgb = np.clip((dark + (bright - dark) * t) * rng.uniform(0.82, 1.18, (len(base), 1)), 0.0, 1.0)
+    rgba = np.hstack([rgb, np.ones((len(base), 1))])
+    index = (faces[None] + 4 * np.arange(len(base))[:, None, None]).reshape(-1, 3)
+    return MeshData(verts.reshape(-1, 3), index, crease_angle=30.0, vertex_colors=np.repeat(rgba, 4, axis=0))
+
+
+def _trunk(points: list, radius: float, taper: float, flare: float, seed: int) -> tuple[MeshData, Curve3D]:
+    curve = Curve3D.catmull_rom(points, samples=18)
+    mesh = sweep(Profile2D.circle(1.0, segments=12), curve, scale_fn=lambda t: radius * (1.0 - taper * t + flare * math.exp(-t / 0.08)), samples=18, crease_angle=60.0)
+    return displace(mesh, strength=radius * 0.14, scale=3.0, kind="bark", seed=seed), curve
 
 
 def procedural_pine_tree(
@@ -21,84 +68,50 @@ def procedural_pine_tree(
     seed: int = 42,
     m_bark: Material | None = None,
     m_foliage: Material | None = None,
-) -> list[tuple[str, MeshData, Material]]:
-    """High-detail multi-branch alpine spruce/pine tree: flared bark trunk, drooping wooden boughs, dense overlapping organic needle clusters!"""
+    detail: float = 1.0,
+) -> Pieces:
+    """Spruce with drooping boughs and needle sprays. `detail` scales the triangle count (1.0 is about 36,000)."""
     rng = np.random.default_rng(int(seed))
-    mb = m_bark or mat_bark(seed=seed)
-    mf = m_foliage or mat_foliage("pine", seed=seed + 7)
-
-    # 1. Curved organic trunk with flared root buttress & natural taper
-    sway_x = float(rng.uniform(-0.10, 0.10))
-    sway_z = float(rng.uniform(-0.10, 0.10))
-    trunk_curve = Curve3D.catmull_rom(
-        [
-            (0.0, 0.0, 0.0),
-            (sway_x * 0.4, height * 0.28, sway_z * 0.4),
-            (sway_x, height * 0.62, sway_z * 0.7),
-            (sway_x * 0.5, height * 0.96, sway_z * 0.3),
-        ],
-        samples=18,
-    )
-    r_base = height * 0.044
-
-    def trunk_scale(t: float) -> float:
-        flare = 0.48 * math.exp(-t / 0.09)
-        return r_base * (1.0 - 0.90 * t + flare)
-
-    trunk_mesh = sweep(Profile2D.circle(1.0, segments=10), trunk_curve, scale_fn=trunk_scale, samples=18, crease_angle=60.0)
-    trunk_mesh = displace(trunk_mesh, strength=r_base * 0.14, scale=3.2, kind="bark", seed=seed)
-
-    # 2. 9 dense staggered drooping branch whorls + sculpted angled spruce bough fronds
-    wood_parts = [trunk_mesh]
-    foliage_parts: list[MeshData] = []
-    n_whorls = 9
-    for wi in range(n_whorls):
-        t = 0.18 + (wi / max(n_whorls - 1, 1)) * 0.72
-        origin = trunk_curve.point_at(t)
-        frac_up = (t - 0.16) / 0.78
-        whorl_r = crown_radius * ((1.0 - 0.84 * frac_up) ** 0.92)
-        n_branches = 7 if wi < 4 else (6 if wi < 7 else 5)
-        base_ang = wi * 0.68 + float(rng.uniform(0.0, 0.35))
-
-        # Inner core needle tuft hugging the trunk so there are ZERO bare vertical gaps!
-        core_r = max(whorl_r * 0.58, 0.26)
-        core_tuft = sphere(core_r, subdivisions=1).scale(1.0, 0.78, 1.0)
-        core_tuft = displace(core_tuft, strength=core_r * 0.26, scale=2.6, kind="fbm", seed=seed + wi * 11)
-        foliage_parts.append(core_tuft.translate(*(origin + np.array([0.0, -0.08 * whorl_r, 0.0]))))
-
-        for bi in range(n_branches):
-            ang = base_ang + bi * (2.0 * math.pi / n_branches) + float(rng.uniform(-0.16, 0.16))
-            ca, sa = math.cos(ang), math.sin(ang)
-            b_len = whorl_r * float(rng.uniform(0.86, 1.12))
-            droop = -0.32 * b_len * (1.0 - frac_up * 0.55)
-            p_mid = origin + np.array([ca * b_len * 0.55, droop * 0.55, sa * b_len * 0.55])
-            p_tip = origin + np.array([ca * b_len, droop, sa * b_len])
-            b_curve = Curve3D.bezier([origin, p_mid, p_tip], samples=5)
-            br_r = max(r_base * (0.28 - 0.18 * frac_up), 0.022)
-            wood_parts.append(tube_along_curve(b_curve, radius=br_r, radius_end=br_r * 0.30, segments=5, samples=5))
-
-            # Drooping angled needle frond tufts along branch
-            for frac, sc_f in [(0.45, 0.84), (0.85, 0.68)]:
-                bp = b_curve.point_at(frac)
-                pad_r = max(b_len * 0.42 * sc_f, 0.24)
-                # Angled teardrop needle bough (fuller vertical body, NOT a flat pancake!)
-                pad = sphere(pad_r, subdivisions=1).scale(1.32, 0.72, 0.96)
-                pad = displace(pad, strength=pad_r * 0.28, scale=2.8, kind="fbm", seed=seed + wi * 31 + bi * 7)
-                pitch = 18.0 * (1.0 - frac_up * 0.5)
-                pad = pad.rotate(0.0, -math.degrees(ang), -pitch)
-                foliage_parts.append(pad.translate(*bp))
-
-    # Feathered organic spruce leader apex (built from 4 progressively smaller sculpted needle tufts, NO crude party-hat cone!)
-    for k, (ty, rr) in enumerate([(0.89, 0.36), (0.935, 0.27), (0.975, 0.18), (1.01, 0.11)]):
-        ap = trunk_curve.point_at(min(ty, 1.0)) + np.array([0.0, max(0.0, ty - 1.0) * height, 0.0])
-        tuft = sphere(rr * crown_radius * 0.72, subdivisions=1).scale(0.88, 1.45, 0.88)
-        tuft = displace(tuft, strength=0.08, scale=3.8, kind="fbm", seed=seed + 150 + k * 13)
-        foliage_parts.append(tuft.translate(*ap))
-
-    return [
-        ("trunk", MeshData.combine(wood_parts), mb),
-        ("foliage", MeshData.combine(foliage_parts), mf),
-    ]
+    sx, sz = rng.uniform(-0.10, 0.10, 2)
+    r_base = height * 0.026
+    trunk, curve = _trunk([(0, 0, 0), (sx * 0.4, height * 0.28, sz * 0.4), (sx, height * 0.62, sz * 0.7), (sx * 0.5, height * 0.97, sz * 0.3)], r_base, 0.93, 0.7, seed)
+    wood, rows = [trunk], []
+    whorls = 15
+    sprays = max(int(round(9 * math.sqrt(detail))), 3)
+    needles = max(int(round(4 * math.sqrt(detail))), 1)
+    for w in range(whorls):
+        frac = w / (whorls - 1)
+        origin = curve.point_at(0.13 + 0.80 * frac)
+        reach = crown_radius * ((1.0 - 0.93 * frac) ** 0.85)
+        count = 8 if frac < 0.5 else 6
+        for b in range(count):
+            ang = w * 0.75 + b * 2.0 * math.pi / count + rng.uniform(-0.2, 0.2)
+            out = np.array([math.cos(ang), 0.0, math.sin(ang)])
+            size = reach * rng.uniform(0.80, 1.14)
+            drop = size * (0.42 - 0.62 * frac)  # low boughs hang, top boughs rise
+            drop = min(drop, origin[1] - height * 0.035)  # keep the lowest boughs off the ground
+            tip = origin + out * size - [0.0, drop, 0.0]
+            bough = Curve3D.bezier([origin, origin + out * size * 0.5 - [0.0, drop * 0.25, 0.0], tip], samples=5)
+            if detail >= 0.4:
+                wood.append(tube_along_curve(bough, radius=max(r_base * 0.24 * (1 - 0.6 * frac), 0.008), radius_end=0.004, segments=4, samples=4))
+            across = np.array([-out[2], 0.0, out[0]])
+            for t in np.linspace(0.10, 1.0, sprays):
+                p = bough.point_at(float(t))
+                twig = size * 0.50 * (1.0 - 0.60 * t) + 0.10
+                for s in (-1.0, 1.0):
+                    for k in range(needles):
+                        spread = rng.uniform(0.35, 1.15)
+                        rows.append([*p, *(out * (1.25 - spread * 0.55) + across * s * spread + [0.0, rng.uniform(-0.50, 0.12) - 0.10 * k, 0.0]), twig * rng.uniform(0.7, 1.1), t])
+            rows.append([*tip, *(out + [0.0, -0.15, 0.0]), size * 0.22 + 0.08, 1.0])
+    top = curve.point_at(1.0)
+    for k in range(14):
+        a = k * 2.4
+        rows.append([*(top - [0.0, 0.05 * k * height / 7, 0.0]), math.cos(a) * 0.55, 0.9, math.sin(a) * 0.55, crown_radius * 0.17, 0.9])
+    rows.append([*(top - [0.0, 0.05, 0.0]), 0.0, 1.0, 0.02, height * 0.055, 1.0])
+    r = np.array(rows)
+    width = np.clip(r[:, 6] * 0.21, 0.025, 0.14) / max(detail, 0.25) ** 0.25
+    needles_mesh = _leaves(r[:, :3], r[:, 3:6], np.tile([0.0, 1.0, 0.03], (len(r), 1)), r[:, 6], width, 0.10 + 0.75 * r[:, 7] ** 1.5, "pine", rng)
+    return [("trunk", MeshData.combine(wood), m_bark or mat_bark(seed=seed)), ("foliage", needles_mesh, m_foliage or mat_leaves("needles"))]
 
 
 def procedural_oak_tree(
@@ -107,55 +120,94 @@ def procedural_oak_tree(
     seed: int = 77,
     m_bark: Material | None = None,
     m_foliage: Material | None = None,
-) -> list[tuple[str, MeshData, Material]]:
-    """Broadleaf deciduous oak tree: gnarled branching limbs + lush multi-cluster organic crown (~26 foliage lobes!)."""
+    detail: float = 1.0,
+    season: str = "summer",
+) -> Pieces:
+    """Broadleaf tree with forked limbs. `season` is `summer`, `autumn`, or `blossom`; `detail` 1.0 is about 24,000 triangles."""
     rng = np.random.default_rng(int(seed))
-    mb = m_bark or mat_bark(seed=seed)
-    mf = m_foliage or mat_foliage("oak", seed=seed + 13)
+    r0 = height * 0.040
+    trunk_h = height * 0.40
+    trunk, curve = _trunk([(0, 0, 0), (0.12, trunk_h * 0.45, -0.08), (-0.05, trunk_h, 0.05), (0.02, height * 0.66, 0.0)], r0, 0.72, 0.8, seed)
+    wood = [trunk]
+    crown_y = height - canopy_radius * 0.78
+    center = np.array([0.0, crown_y, 0.0])
+    scale = np.array([canopy_radius, canopy_radius * 0.78, canopy_radius])
+    tips, inner = [], []
+    limbs = 7
+    for i in range(limbs):
+        ang = i * 2.0 * math.pi / limbs + rng.uniform(-0.25, 0.25)
+        start = curve.point_at(float(rng.uniform(0.52, 0.80)))
+        lift = rng.uniform(-0.25, 0.55)
+        elbow = center + scale * [math.cos(ang) * 0.56, lift, math.sin(ang) * 0.56]
+        limb = Curve3D.bezier([start, start + (elbow - start) * [0.55, 0.25, 0.55], elbow], samples=8)
+        wood.append(tube_along_curve(limb, radius=r0 * 0.42, radius_end=r0 * 0.17, segments=7, samples=8))
+        for _ in range(7):
+            v = _unit(np.array([math.cos(ang), 0.0, math.sin(ang)]) * rng.uniform(0.4, 1.0) + rng.normal(0.0, 0.62, 3) + [0.0, 0.25, 0.0])
+            v[1] = max(v[1], -0.42)
+            tip = center + scale * v * rng.uniform(0.66, 0.90)
+            fork = limb.point_at(float(rng.uniform(0.45, 1.0)))
+            if detail >= 0.4:
+                bend = (fork + tip) * 0.5 + rng.normal(0.0, 0.10, 3) * canopy_radius * 0.5
+                wood.append(tube_along_curve(Curve3D.bezier([fork, bend, tip], samples=5), radius=r0 * 0.14, radius_end=r0 * 0.04, segments=5, samples=5))
+            tips.append(tip)
+            inner.append((fork + tip) * 0.5)
+    for v in _unit(rng.normal(0.0, 1.0, (9, 3)) * [0.6, 0.0, 0.6] + [0.0, 1.0, 0.0]):
+        tips.append(center + scale * v * 0.80)
+    tips_a = np.array(tips + inner[::2])
+    per = max(int(round(64 * detail)), 6)
+    cluster = np.repeat(np.arange(len(tips_a)), per)
+    offset = _unit(rng.normal(0.0, 1.0, (len(cluster), 3))) * (rng.uniform(0.0, 1.0, (len(cluster), 1)) ** 0.45)
+    spread = canopy_radius * rng.uniform(0.17, 0.27, len(tips_a))
+    p = tips_a[cluster] + offset * spread[cluster][:, None] * [1.15, 0.78, 1.15]
+    rel = (p - center) / scale
+    depth = np.linalg.norm(rel, axis=1)
+    direction = _unit(rel) * 0.55 + offset * 0.8 + rng.normal(0.0, 0.40, p.shape) - [0.0, 0.22, 0.0]
+    up = _unit(rel) * 0.9 + [0.0, 0.8, 0.0] + rng.normal(0.0, 0.25, p.shape)
+    length = canopy_radius * 0.074 * rng.uniform(0.75, 1.25, len(p)) / math.sqrt(max(detail, 0.1))
+    light = 0.10 + 0.42 * np.clip(depth - 0.35, 0.0, 0.7) / 0.7 + 0.26 * np.clip(rel[:, 1], -0.3, 1.0) + 0.16 * offset[:, 1]
+    leaves = _leaves(p, direction, up, length, length * 0.56, light, season, rng)
+    return [("trunk", MeshData.combine(wood), m_bark or mat_bark(seed=seed)), ("foliage", leaves, m_foliage or mat_leaves())]
 
-    trunk_h = height * 0.42
-    trunk_curve = Curve3D.catmull_rom(
-        [(0, 0, 0), (0.14, trunk_h * 0.45, -0.09), (-0.06, trunk_h, 0.06)],
-        samples=14,
-    )
-    r0 = height * 0.056
-    trunk = sweep(
-        Profile2D.circle(1.0, segments=10),
-        trunk_curve,
-        scale_fn=lambda t: r0 * (1.0 - 0.36 * t + 0.50 * math.exp(-t / 0.12)),
-        samples=14,
-    )
-    trunk = displace(trunk, strength=r0 * 0.14, scale=2.8, kind="bark", seed=seed)
-    wood_parts = [trunk]
-    foliage_parts: list[MeshData] = []
-    fork = trunk_curve.point_at(0.92)
 
-    for i in range(6):
-        ang = i * (2.0 * math.pi / 6.0) + float(rng.uniform(-0.22, 0.22))
-        ca, sa = math.cos(ang), math.sin(ang)
-        reach = canopy_radius * float(rng.uniform(0.55, 0.85))
-        rise = height * float(rng.uniform(0.24, 0.40))
-        p_mid = fork + np.array([ca * reach * 0.55, rise * 0.58, sa * reach * 0.55])
-        p_end = fork + np.array([ca * reach, rise, sa * reach])
-        limb_c = Curve3D.bezier([fork, p_mid, p_end], samples=8)
-        wood_parts.append(tube_along_curve(limb_c, radius=r0 * 0.46, radius_end=r0 * 0.14, segments=7, samples=8))
+def procedural_bush(radius: float = 0.6, seed: int = 5, season: str = "summer", detail: float = 1.0) -> Pieces:
+    """Leafy shrub that sits on the ground."""
+    rng = np.random.default_rng(int(seed))
+    stems = []
+    for i in range(7):
+        a = i * 0.9 + rng.uniform(-0.2, 0.2)
+        end = radius * np.array([math.cos(a) * 0.6, 0.75, math.sin(a) * 0.6])
+        stems.append(tube_along_curve(Curve3D.bezier([(0, -0.02, 0), end * [0.3, 0.6, 0.3], end], samples=5), radius=radius * 0.030, radius_end=radius * 0.010, segments=5, samples=5))
+    n = max(int(900 * detail), 40)
+    v = _unit(rng.normal(0.0, 1.0, (n, 3)))
+    v[:, 1] = np.abs(v[:, 1])
+    lump = 1.0 + 0.16 * np.sin(v @ np.array([5.1, 3.7, 1.9]) + seed) + 0.12 * np.sin(v @ np.array([-3.3, 4.9, 6.1]))
+    depth = rng.uniform(0.35, 1.0, n) ** 0.4
+    p = v * (radius * 0.86 * depth * lump)[:, None] * [1.0, 0.95, 1.0] + [0.0, radius * 0.08, 0.0]
+    length = radius * 0.19 * rng.uniform(0.7, 1.25, n) / math.sqrt(max(detail, 0.1))
+    leaves = _leaves(p, v + rng.normal(0.0, 0.45, p.shape), v + [0.0, 0.7, 0.0], length, length * 0.55, 0.05 + 0.5 * depth ** 3 + 0.3 * v[:, 1], season, rng)
+    return [("stems", MeshData.combine(stems), mat_bark(seed=seed)), ("foliage", leaves, mat_leaves())]
 
-        # Secondary forked twigs + 4 varied organic foliage clusters per primary limb
-        for k in range(4):
-            off = np.array([rng.uniform(-0.75, 0.75), rng.uniform(-0.35, 0.65), rng.uniform(-0.75, 0.75)])
-            anchor = limb_c.point_at(0.65 if k == 0 else 1.0) + off
-            cr = canopy_radius * float(rng.uniform(0.30, 0.46))
-            lobe = sphere(cr, subdivisions=1).scale(float(rng.uniform(0.95, 1.25)), float(rng.uniform(0.75, 1.05)), float(rng.uniform(0.95, 1.25)))
-            lobe = displace(lobe, strength=cr * 0.28, scale=2.2, kind="fbm", seed=seed + i * 29 + k * 7)
-            foliage_parts.append(lobe.translate(*anchor))
 
-    # Rich domed central upper crown clusters
-    for k in range(5):
-        ang = k * (2.0 * math.pi / 5.0)
-        off = np.array([math.cos(ang) * canopy_radius * 0.28, height * (0.76 + 0.05 * (k % 2)), math.sin(ang) * canopy_radius * 0.28])
-        cr = canopy_radius * float(rng.uniform(0.38, 0.50))
-        lobe = sphere(cr, subdivisions=1).scale(1.1, 0.86, 1.1)
-        lobe = displace(lobe, strength=cr * 0.26, scale=2.1, kind="fbm", seed=seed + 300 + k * 11)
-        foliage_parts.append(lobe.translate(*(np.array([fork[0], 0.0, fork[2]]) + off)))
+def grass_tuft(radius: float = 0.16, height: float = 0.32, blades: int = 40, seed: int = 9) -> Pieces:
+    """Clump of grass blades. Scatter many copies with `add_instances` or `scatter_on_terrain`."""
+    rng = np.random.default_rng(int(seed))
+    a, r = rng.uniform(0, 2 * np.pi, blades), radius * np.sqrt(rng.uniform(0, 1, blades))
+    out = np.stack([np.cos(a), np.zeros(blades), np.sin(a)], axis=1)
+    direction = out * rng.uniform(0.1, 0.6, (blades, 1)) + [0.0, 1.0, 0.0] + rng.normal(0.0, 0.08, (blades, 3)) * [1, 0, 1]
+    length = height * rng.uniform(0.55, 1.1, blades)
+    mesh = _leaves(out * r[:, None] - [0.0, 0.01, 0.0], direction, out + rng.normal(0.0, 0.4, out.shape), length, height * 0.055 * rng.uniform(0.8, 1.3, blades), rng.uniform(0.15, 0.85, blades), "grass", rng)
+    return [("blades", mesh, mat_leaves("grass"))]
 
-    return [("trunk", MeshData.combine(wood_parts), mb), ("foliage", MeshData.combine(foliage_parts), mf)]
+
+def procedural_rock(size: float = 1.0, seed: int = 3, material: Material | None = None, detail: int = 3) -> Pieces:
+    """Weathered boulder about `size` metres wide, with split faces. It rests on Y = 0."""
+    rng = np.random.default_rng(int(seed))
+    mesh = sphere(0.5, subdivisions=detail)
+    v = mesh.vertices * [1.0, rng.uniform(0.62, 0.85), rng.uniform(0.75, 1.0)]
+    for n in _unit(rng.normal(0.0, 1.0, (13, 3))):  # push everything past a random plane back onto it
+        over = v @ n - rng.uniform(0.27, 0.40)
+        v = v - np.maximum(over, 0.0)[:, None] * n * 0.97
+    mesh = displace(MeshData(v, mesh.faces, crease_angle=32.0), strength=0.025, scale=3.5, kind="fbm", seed=seed)
+    lo = mesh.vertices.min(axis=0)
+    mesh.vertices = (mesh.vertices - [0.0, lo[1] + 0.04, 0.0]) * float(size)
+    return [("rock", mesh.with_uv("box"), material or mat_stone("rock", tiling=(1.0, 1.0), seed=seed))]

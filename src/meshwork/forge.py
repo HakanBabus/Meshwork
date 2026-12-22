@@ -1,0 +1,396 @@
+"""`meshwork forge`: one command that measures a build against its brief and blocks export until every gate passes.
+
+Run it repeatedly. Each run checks the gates in order, stops at the first one that fails, and prints a single NEXT step.
+"""
+
+from __future__ import annotations
+
+import difflib
+import fnmatch
+import hashlib
+import inspect
+import json
+import re
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from .scene.critique import critique_scene
+from .scene.scene import Scene
+
+_TODO = "TODO"
+KINDS = ("object", "interior", "environment")
+BRIEF_TEMPLATE: dict[str, Any] = {
+    "subject": _TODO,
+    "kind": "object",
+    "sources": [],
+    "size_m": {"w": 0, "h": 0, "d": 0, "tol": 0.03},
+    "parts": {"silhouette": [], "structure": [], "detail": []},
+    "materials": [],
+    "triangle_budget": 0,
+    "checks": [],
+    "closeup": [],
+    "lighting": "studio",
+    "reference_image": "",
+    "waive": {},
+}
+_MODEL_TEMPLATE = '''from meshwork import *
+
+
+def build() -> Scene:
+    scene = Scene("{name}")
+    return scene
+'''
+
+
+def scene_digest(scene: Scene) -> str:
+    """Short hash of geometry, placement, and materials. Comments and formatting do not change it."""
+    h = hashlib.sha1()
+
+    def add(mesh: Any, mat: Any, transforms: Any) -> None:
+        h.update(mesh.vertices.astype(np.float32).tobytes())
+        h.update(mesh.faces.tobytes())
+        h.update(np.asarray(transforms, dtype=np.float32).tobytes())
+        look = {k: v for k, v in vars(mat).items() if k != "custom_textures"}
+        h.update(repr(sorted(look.items(), key=lambda kv: kv[0])).encode())
+        for tex in mat.custom_textures or ():
+            h.update(tex.tobytes())
+
+    for name in sorted(scene.parts):
+        part = scene.parts[name]
+        add(part.mesh, part.material, part.transform)
+    for name in sorted(scene.instances):
+        grp = scene.instances[name]
+        for piece in grp.pieces:
+            add(piece.mesh, piece.material, grp.transforms)
+        h.update(repr(grp.colors).encode())
+    return h.hexdigest()[:10]
+
+
+def _check_brief(b: dict[str, Any]) -> list[str]:
+    bad = []
+    if not b.get("subject") or b["subject"] == _TODO:
+        bad.append("subject: name the exact make, model, or standard")
+    if not b.get("sources"):
+        bad.append('sources: list the URLs you read, or "assumption: ..." when offline')
+    size = b.get("size_m", {})
+    if not all(isinstance(size.get(k), (int, float)) and size[k] > 0 for k in "whd"):
+        bad.append("size_m: real width, height, depth in metres")
+    for layer, need in (("silhouette", 1), ("structure", 2), ("detail", 3)):
+        if len(b.get("parts", {}).get(layer, [])) < need:
+            bad.append(f"parts.{layer}: at least {need} part name(s) or globs")
+    if b.get("kind") not in KINDS:
+        bad.append(f"kind: one of {', '.join(KINDS)}")
+    if len(b.get("materials", [])) < 2:
+        bad.append("materials: at least 2 real finishes")
+    return bad
+
+
+def _check_spec(scene: Scene, b: dict[str, Any]) -> list[str]:
+    bad = []
+    lo, hi = scene.bounds()
+    tol = float(b["size_m"].get("tol", 0.03))
+    for i, k in enumerate("whd"):
+        want, got = float(b["size_m"][k]), float((hi - lo)[i])
+        if abs(got - want) > tol * want:
+            bad.append(f"size {k}={got:.4g} m, brief says {want:.4g} m")
+    budget = int(b.get("triangle_budget") or 0)
+    if budget and scene.total_triangles() > budget:
+        heavy = sorted(((p.mesh.triangle_count, n) for n, p in scene.parts.items()), reverse=True)[:3]
+        worst = ", ".join(f"{n} {c:,}" for c, n in heavy)
+        bad.append(f"{scene.total_triangles():,} triangles, budget is {budget:,}. Heaviest parts: {worst}")
+    for layer, names in b["parts"].items():
+        missing = [n for n in names if not any(scene.match_names(n))]
+        if missing:
+            bad.append(f"{layer} parts missing: {', '.join(missing)}")
+    for c in b.get("checks", []):
+        want, slack = float(c["expect"]), float(c.get("tol", 0.02))
+        if "measure" in c:
+            label, got = " to ".join(c["measure"]), scene.measure(*c["measure"])["distance_m"]
+        else:
+            label = f"{c['part']} {c['axis']}"
+            got = float(scene._resolve_part(c["part"]).size["whd".index(c["axis"])])
+        if abs(got - want) > slack * abs(want):
+            bad.append(f"{label}={got:.4g} m, brief says {want:.4g} m")
+    return bad
+
+
+def _part_hashes(scene: Scene) -> dict[str, str]:
+    out = {}
+    items = [(n, [(p.mesh, p.material)], p.transform) for n, p in scene.parts.items()]
+    items += [(n, [(pc.mesh, pc.material) for pc in g.pieces], g.transforms) for n, g in scene.instances.items()]
+    for name, pieces, transforms in items:
+        h = hashlib.sha1(np.asarray(transforms, dtype=np.float32).tobytes())
+        for mesh, mat in pieces:
+            h.update(mesh.vertices.astype(np.float32).tobytes())
+            h.update(repr(sorted((k, v) for k, v in vars(mat).items() if k != "custom_textures")).encode())
+            for tex in mat.custom_textures or ():
+                h.update(tex.tobytes())
+        out[name] = h.hexdigest()[:8]
+    return out
+
+
+def _groups(scene: Scene) -> list[str]:
+    """Things worth a close look, biggest first: parts that share a name prefix (`sofa_*`), without floors and walls."""
+    lo, hi = scene.bounds()
+    whole = float(np.linalg.norm(hi - lo))
+    boxes: dict[str, list[np.ndarray]] = {}
+    for name, part in scene.parts.items():
+        if part.mesh.triangle_count and not part.tags & {"terrain", "water"}:
+            boxes.setdefault(name.split("_")[0], []).append(np.array(part.world_bounds()))
+    sized = []
+    for prefix, b in boxes.items():
+        box = np.array([np.min([x[0] for x in b], axis=0), np.max([x[1] for x in b], axis=0)])
+        edge = np.sort(box[1] - box[0])
+        size = float(np.linalg.norm(edge))
+        if 0.03 * whole < size < 0.62 * whole and edge[0] > 0.06 * edge[2]:  # rugs and posters read well from afar
+            sized.append((size, prefix, box))
+    picked: list[tuple[float, str, np.ndarray]] = []
+    for item in sorted(sized, key=lambda x: -x[0]):
+        box = item[2]
+        same = False
+        for _, _, other in picked:  # a frame around a door shows the same picture as the door
+            shared = np.prod(np.clip(np.minimum(box[1], other[1]) - np.maximum(box[0], other[0]), 0, None))
+            same |= bool(shared > 0.5 * max(np.prod(box[1] - box[0]), np.prod(other[1] - other[0])))
+        if not same:
+            picked.append(item)
+    return [prefix for _, prefix, _ in picked]
+
+
+def _pattern(scene: Scene, prefix: str) -> str:
+    return prefix if prefix in scene.parts and not any(n.startswith(prefix + "_") for n in scene.parts) else f"{prefix}*"
+
+
+def _plan_shots(scene: Scene, brief: dict[str, Any], seen: list[str]) -> list[tuple[str, str | None]]:
+    """`(label, focus)` tiles for the evidence sheet. Things that were not shown in earlier rounds come first."""
+    kind = brief["kind"]
+    second = {"object": "REAR", "interior": "EYE LEVEL", "environment": "LOW"}[kind]
+    asked = brief.get("closeup") or []
+    asked = [asked] if isinstance(asked, str) else list(asked)
+    asked = [a for a in asked if any(scene.match_names(a.split(".", 1)[0]))]
+    groups = _groups(scene)
+    fresh = [g for g in groups if g not in seen]
+    room = 3 if brief.get("reference_image") else 4
+    picks = asked[:2] if fresh else asked[:room]
+    covered = {a.split("_")[0].rstrip("*") for a in picks}
+    for g in fresh + [g for g in groups if g in seen]:
+        if len(picks) < room and g not in covered:
+            picks.append(_pattern(scene, g))
+            covered.add(g)
+    if len(picks) < 2:
+        picks += [n for n in brief["parts"]["detail"] if n not in picks][: 2 - len(picks)]
+    return [("HERO", None), (second, None), *((f"CLOSE: {p}", p) for p in picks)]
+
+
+def _camera(scene: Scene, brief: dict[str, Any], label: str, focus: str | None, aspect: float) -> dict[str, Any]:
+    from .render.pathtracer import clear_view, frame_subject
+
+    own = brief.get("camera") or {}
+    if label == "HERO" and own.get("eye"):
+        target = own.get("target") or np.mean(scene.bounds(), axis=0)
+        return {"eye": np.array(own["eye"], dtype=float), "target": np.array(target, dtype=float), "fov": float(own.get("fov", 35))}
+    if label == "EYE LEVEL":  # a person standing at the open side of the room
+        lo, hi = scene.bounds()
+        size = hi - lo
+        eye = np.array([lo[0] + 0.66 * size[0], lo[1] + min(1.55, 0.7 * size[1]), hi[2] + 0.10 * size[2]])
+        return {"eye": eye, "target": np.array([lo[0] + 0.42 * size[0], lo[1] + 0.30 * size[1], lo[2] + 0.25 * size[2]]), "fov": 50.0}
+    if focus:
+        eye, target = clear_view(scene, focus, "hero", 30.0, aspect, margin=1.3, from_front=brief["kind"] == "interior")
+    else:
+        eye, target = frame_subject(scene, {"HERO": "hero", "REAR": "rear", "LOW": "low"}[label], 30.0, aspect)
+    return {"eye": eye, "target": target, "fov": 30.0}
+
+
+def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> str:
+    """One compact image: the whole model twice, then close-ups, plus the reference picture when the brief has one."""
+    from .render.context import supports_path_tracing
+    from .render.pathtracer import get_tracer
+    from .render.sheets import _draw_panel_label, _get_renderer, _load_font
+
+    w, h = 640, 440
+    plan = brief.get("_shots") or _plan_shots(scene, brief, [])
+    shots = [_camera(scene, brief, label, focus, w / h) for label, focus in plan]
+    lighting = brief.get("lighting", "studio")
+    if supports_path_tracing():
+        images, kind = get_tracer().render(scene, shots, (w, h), 24, lighting, bounces=6), "path traced"
+    else:
+        images, kind = _get_renderer().render_views(scene, shots, w, h, lighting=lighting)[0], "raster"
+    labels = [p[0] for p in plan]
+    ref = root / brief["reference_image"] if brief.get("reference_image") else None
+    if ref is not None and ref.is_file():
+        pic = Image.open(ref).convert("RGB")
+        pic.thumbnail((w, h))
+        tile = Image.new("RGB", (w, h), (20, 20, 22))
+        tile.paste(pic, ((w - pic.width) // 2, (h - pic.height) // 2))
+        images.insert(0, tile)
+        labels.insert(0, "REFERENCE")
+    cols = 2
+    rows = -(-len(images) // cols)
+    sheet = Image.new("RGB", (cols * w, rows * h), (20, 20, 22))
+    for i, (im, label) in enumerate(zip(images, labels)):
+        _draw_panel_label(im, label, _load_font(14))
+        sheet.paste(im, ((i % cols) * w, (i // cols) * h))
+    sheet.save(path)
+    return kind
+
+
+def _api_hint(exc: Exception) -> list[str]:
+    """For a wrong name or argument, return the real one, so nobody has to open the docs for it."""
+    import meshwork
+
+    from .core.curves import Curve3D
+    from .core.mesh import MeshData
+    from .core.profiles import Profile2D
+    from .materials.canvas import TextureCanvas
+
+    if isinstance(exc, NameError) and getattr(exc, "name", None):
+        close = difflib.get_close_matches(exc.name, meshwork.__all__, 3, 0.5)
+        close += [n for n in meshwork.__all__ if n in exc.name and n not in close]
+        return [f"did you mean: {', '.join(close)}?"] if close else []
+    if isinstance(exc, AttributeError) and getattr(exc, "name", None) and exc.obj is not None:
+        close = difflib.get_close_matches(exc.name, [n for n in dir(exc.obj) if n[0] != "_"], 3, 0.5)
+        return [f"did you mean: {', '.join(close)}?"] if close else []
+    called = re.match(r"([\w.]+)\(\)", str(exc)) if isinstance(exc, TypeError) else None
+    if called:
+        owner, _, name = called.group(1).rpartition(".")
+        homes = {c.__name__: c for c in (Curve3D, MeshData, Profile2D, Scene, TextureCanvas)}
+        fn = getattr(homes.get(owner.split(".")[-1], meshwork), name, None)
+        if callable(fn):
+            return [f"signature: {name}{inspect.signature(fn)}".replace("'", "")]
+    return []
+
+
+def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
+    """Advance a build one step. Returns `(exit_code, message)`; 0 means shipped, 1 means there is a NEXT step."""
+    from . import load_scene_script
+
+    root = Path(directory)
+    brief_p, model_p, review_p, state_p = (root / n for n in ("brief.json", "model.py", "review.json", ".forge.json"))
+    passed: list[str] = []
+
+    def stop(gate: str, problems: list[str], step: str) -> tuple[int, str]:
+        shown = [f"  - {p}" for p in problems[:6]]
+        if len(problems) > 6:
+            shown.append(f"  ... {len(problems) - 6} more")
+        return 1, "\n".join([f"{' > '.join([*passed, gate.upper() + ' FAIL'])}", *shown, f"NEXT: {step}"])
+
+    if not brief_p.exists():
+        root.mkdir(parents=True, exist_ok=True)
+        brief_p.write_text(json.dumps(BRIEF_TEMPLATE, indent=2), encoding="utf-8")
+        if not model_p.exists():
+            model_p.write_text(_MODEL_TEMPLATE.format(name=root.resolve().name), encoding="utf-8")
+        return 1, f"CREATED {brief_p}\nNEXT: research the subject, then fill in brief.json."
+
+    try:
+        brief = {**BRIEF_TEMPLATE, **json.loads(brief_p.read_text(encoding="utf-8"))}
+    except json.JSONDecodeError as exc:
+        return stop("brief", [str(exc)], "fix the JSON in brief.json.")
+    if problems := _check_brief(brief):
+        return stop("brief", problems, "complete brief.json from real sources.")
+    passed.append("brief")
+
+    t0 = time.perf_counter()
+    try:
+        scene = load_scene_script(model_p)
+        if not scene.total_triangles():
+            raise ValueError("build() returned an empty scene")
+    except Exception as exc:
+        frames = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name == model_p.name]
+        where = f"model.py:{frames[-1].lineno}: {frames[-1].line}" if frames else "model.py"
+        return stop("build", [where, f"{type(exc).__name__}: {exc}", *_api_hint(exc)], "fix model.py.")
+    passed.append(f"build {time.perf_counter() - t0:.1f}s")
+
+    if problems := _check_spec(scene, brief):
+        return stop("spec", problems, "make model.py match the brief. Change the brief only if a source proves it wrong.")
+    passed.append("spec")
+    pledge = {k: brief[k] for k in ("size_m", "triangle_budget")}
+
+    report = scene.audit()
+    if not report.passed:
+        return stop("mesh", [f"{i.code} {i.part}: {i.message} {i.suggestion}" for i in report.issues], "fix the geometry in model.py.")
+    passed.append("mesh")
+
+    craft = critique_scene(scene, brief.get("waive"))
+    if not craft.passed:
+        return stop(
+            f"craft {craft.score}/100",
+            [f"-{n.points} {n.rule} {n.part}: {n.message}" for n in craft.notes],
+            'raise the score to 80. If a finding is deliberate, add "RULE:part": "reason" to waive.',
+        )
+    passed.append(f"craft {craft.score}")
+
+    digest = scene_digest(scene)
+    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {"rounds": []}
+    first = state.setdefault("pledge", pledge)
+    sheet = root / "evidence.png"
+    try:
+        review = json.loads(review_p.read_text(encoding="utf-8")) if review_p.exists() else {}
+    except json.JSONDecodeError as exc:
+        return stop("look", [str(exc)], "fix the JSON in review.json.")
+    findings = [f for f in review.get("findings", []) if len(str(f).strip()) >= 12]
+    seen = state.get("evidence")
+    if seen and seen != digest and review.get("digest") == seen and seen not in state["rounds"] and len(findings) >= 3:
+        old = state.get("parts", {})
+        state["weak"] = {n: old[n] for w in review.get("weakest", []) for n in fnmatch.filter(old, str(w))}
+        state["weak_at"] = seen
+        state["rounds"].append(seen)  # the model was fixed straight after the review, before forge ran again
+    weak = state.get("weak", {})
+    if weak and digest != state.get("weak_at"):
+        now = _part_hashes(scene)
+        same = sorted(n for n, old in weak.items() if now.get(n) == old)
+        if len(same) == len(weak):
+            return stop("look", [f"you called {', '.join(same[:4])} the weakest, but it is unchanged"], "improve that first: shape, proportions, material, or detail.")
+    look = [digest, brief["lighting"], brief["kind"], brief["closeup"], brief.get("camera")]
+    if state.get("evidence") != digest or state.get("look", look) != look or not sheet.exists():
+        shots = _plan_shots(scene, brief, state.get("seen", []))
+        _evidence(scene, {**brief, "_shots": shots}, root, sheet)
+        state["seen"] = sorted({*state.get("seen", []), *(f.split("_")[0].rstrip("*") for _, f in shots if f)})
+        state["evidence"], state["look"], state["parts"] = digest, look, _part_hashes(scene)
+        state_p.write_text(json.dumps(state), encoding="utf-8")
+    if review.get("digest") != digest:
+        return stop(
+            "look",
+            [f"{sheet} is waiting for review (digest {digest}, round {len(state['rounds']) + 1})"],
+            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.',
+        )
+    if digest not in state["rounds"]:
+        if not state["rounds"] and len(findings) < 3:
+            return stop("look", ["the first round needs 3 specific findings"], "look again at silhouette, proportions, joints, and materials.")
+        weakest = [n for w in review.get("weakest", []) for group in scene.match_names(str(w)) for n in group]
+        if not state["rounds"] and not weakest:
+            return stop("look", ['"weakest" must name at least one part that looks cheapest'], 'add "weakest": ["part name"] to review.json. Forge checks that it changes.')
+        if review.get("verdict") != "ship" and weakest:
+            hashes = _part_hashes(scene)
+            state["weak"], state["weak_at"] = {n: hashes[n] for n in weakest}, digest
+        state["rounds"].append(digest)
+        state_p.write_text(json.dumps(state), encoding="utf-8")
+    if review.get("verdict") != "ship" or len(state["rounds"]) < 2:
+        return stop("look", [str(f) for f in findings] or ["one more round is required"], "fix these findings in model.py, then run forge again.")
+    passed.append(f"look x{len(state['rounds'])}")
+
+    if ship:
+        from .io.exporter import simplify_scene
+        from .io.viewer import write_html_viewer
+        from .render.context import supports_path_tracing
+
+        glb = scene.export(root / "model.glb")
+        write_html_viewer(glb, title=brief["subject"])
+        lods = ""
+        if brief.get("triangle_budget"):  # a budget marks a game asset
+            for level, ratio, texture_limit in ((1, 0.5, 1024), (2, 0.2, 512)):
+                slim = simplify_scene(scene, ratio)
+                slim.export(root / f"model_lod{level}.glb", texture_limit)
+                lods += f" | model_lod{level}.glb {slim.total_triangles():,}"
+        hero = root / "hero.png"
+        if supports_path_tracing():
+            scene.photo(hero, lighting=brief["lighting"], **(_camera(scene, brief, "HERO", None, 1.6)))
+        else:
+            scene.render(hero, mode="hero", lighting=brief["lighting"])
+        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles{lods}" + (
+            f"\nNOTE: the brief changed after the first look. It was {json.dumps(first)}. Tell the user why." if first != pledge else ""
+        )
+    return 0, f"{' > '.join(passed)} > READY"

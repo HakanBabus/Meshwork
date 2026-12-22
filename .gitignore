@@ -15,3 +15,10 @@ output/
 # Local development & agent handoff notes
 STATE.md
 /AGENTS.md
+
+# Files that `meshwork forge` can regenerate
+.forge.json
+examples/*/evidence.png
+examples/*/hero.png
+examples/*/model*.glb
+examples/*/model.html

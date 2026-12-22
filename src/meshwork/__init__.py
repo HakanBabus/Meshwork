@@ -1,4 +1,4 @@
-"""Meshwork (`meshwork`): Agent-native procedural 3D modeling engine & GPU PBR studio (v0.2.1)."""
+"""Meshwork (`meshwork`): Agent-native procedural 3D modeling engine & GPU PBR studio."""
 
 from __future__ import annotations
 
@@ -66,13 +66,27 @@ from .geometry import (
     tube_along_curve,
     wedge,
 )
-from .io import export_scene, inspect_mesh_file, repair_mesh_file, scene_to_trimesh_scene, write_html_viewer
+from .io import (
+    export_scene,
+    inspect_mesh_file,
+    repair_mesh_file,
+    scene_to_trimesh_scene,
+    write_html_viewer,
+)
 from .kits import (
     cantilever_truss_beam,
     football_goal_assembly,
     net_panel,
+    curtain,
+    cushion,
+    drape,
+    grass_tuft,
+    mat_leaves,
+    pillow,
+    procedural_bush,
     procedural_oak_tree,
     procedural_pine_tree,
+    procedural_rock,
     space_truss,
     stadium_seat_mesh,
     strut,
@@ -85,8 +99,11 @@ from .materials import (
     make_scoreboard_material,
     mat_bark,
     mat_carbon_fiber,
+    mat_ceramic,
     mat_emissive,
+    mat_fabric,
     mat_foliage,
+    mat_planks,
     mat_forged_steel,
     mat_from_textures,
     mat_glass,
@@ -106,12 +123,22 @@ from .render import (
     render_camera_shot,
     render_catalog_sheet,
     render_isolate_sheet,
+    render_photo,
     render_sheet,
     render_tour_sheet,
 )
-from .scene import AuditIssue, AuditReport, ContactEdge, InstanceGroup, Part, Scene, TemplatePiece, audit_scene
+from .scene import (
+    AuditIssue,
+    AuditReport,
+    ContactEdge,
+    InstanceGroup,
+    Part,
+    Scene,
+    TemplatePiece,
+    audit_scene,
+)
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 
 def load_scene_script(script_path: str | Path) -> Scene:
@@ -195,8 +222,11 @@ __all__ = [
     "mat4_trs",
     "mat_bark",
     "mat_carbon_fiber",
+    "mat_ceramic",
     "mat_emissive",
+    "mat_fabric",
     "mat_foliage",
+    "mat_planks",
     "mat_forged_steel",
     "mat_from_textures",
     "mat_glass",
@@ -215,11 +245,20 @@ __all__ = [
     "perlin3d",
     "plane",
     "prism",
+    "curtain",
+    "cushion",
+    "drape",
+    "pillow",
+    "grass_tuft",
+    "mat_leaves",
+    "procedural_bush",
     "procedural_oak_tree",
     "procedural_pine_tree",
+    "procedural_rock",
     "render_camera_shot",
     "render_catalog_sheet",
     "render_isolate_sheet",
+    "render_photo",
     "render_sheet",
     "render_tour_sheet",
     "repair_mesh_file",

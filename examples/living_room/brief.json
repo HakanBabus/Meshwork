@@ -1,0 +1,23 @@
+{
+  "subject": "Cozy modern living room: boucle 3-seat sofa, fireplace with walnut mantel, travertine coffee table, leather lounge chair, arc lamp, dusk window",
+  "kind": "interior",
+  "sources": [
+    "https://www.castlery.com/us/blog/sofa-sizes-and-dimensions",
+    "https://www.castlery.com/us/blog/coffee-table-dimensions",
+    "https://www.livingetc.com/ideas/living-room-trends-2026",
+    "assumption: room size 5.4 x 4.4 x 2.8 m and rug, lamp, shelf sizes are typical domestic values chosen for this design"
+  ],
+  "size_m": { "w": 5.4, "h": 2.85, "d": 4.4, "tol": 0.03 },
+  "parts": {
+    "silhouette": ["floor_slab", "wall_back", "wall_left", "sofa_base", "fire_breast", "table_top", "chair_seat", "rug_base"],
+    "structure": ["sofa_arm_l", "sofa_seat_0", "window_frame", "window_curtain_0", "fire_mantel", "lamp_arc_pole", "shelf_board_0", "side_table_top", "plant_fig_pot"],
+    "detail": ["sofa_throw", "rug_inlay", "fire_grate", "table_mug_a", "art_large_frame", "lamp_table_shade"]
+  },
+  "materials": ["oak planks", "walnut", "boucle", "velvet", "leather", "travertine", "brass", "black steel", "ceramic", "emissive fire and bulbs"],
+  "triangle_budget": 0,
+  "checks": [],
+  "closeup": [],
+  "lighting": "evening",
+  "reference_image": "",
+  "waive": {}
+}

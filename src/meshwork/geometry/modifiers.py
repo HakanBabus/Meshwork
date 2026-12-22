@@ -6,11 +6,11 @@ import math
 from typing import Callable
 
 import numpy as np
-import trimesh
 
 from ..core.math3d import normalize_rows
 from ..core.mesh import MeshData
 from ..core.noise import fbm3d, worley3d
+from ..core.topology import weld
 from .csg import csg_subtract
 
 
@@ -151,9 +151,7 @@ def _subdivide_loop_step(verts: np.ndarray, faces: np.ndarray, crease_angle: flo
 
 def subdivide(mesh: MeshData, levels: int = 1, crease_angle: float = 42.0) -> MeshData:
     """Smooth Loop subdivision with automatic sharp-edge crease preservation."""
-    tm = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
-    verts = np.asarray(tm.vertices, dtype=np.float64)
-    faces = np.asarray(tm.faces, dtype=np.int32)
+    verts, faces = weld(mesh.vertices, mesh.faces)
     for _ in range(max(int(levels), 1)):
         verts, faces = _subdivide_loop_step(verts, faces, float(crease_angle))
     return MeshData(
@@ -297,9 +295,7 @@ def deform_twist(mesh: MeshData, angle_deg: float = 90.0, axis: str = "y") -> Me
 
 def smooth_taubin(mesh: MeshData, iterations: int = 3, lam: float = 0.45, mu: float = -0.48) -> MeshData:
     """Volume-preserving Taubin smoothing (removes jagged facets without shrinking the solid)."""
-    tm = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
-    verts = np.asarray(tm.vertices, dtype=np.float64)
-    faces = np.asarray(tm.faces, dtype=np.int32)
+    verts, faces = weld(mesh.vertices, mesh.faces)
     V = len(verts)
 
     edges = np.vstack([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
@@ -330,9 +326,7 @@ def smooth_taubin(mesh: MeshData, iterations: int = 3, lam: float = 0.45, mu: fl
 
 def shell(mesh: MeshData, thickness: float = 0.01) -> MeshData:
     """Hollow out a solid mesh by offsetting inward and subtracting cleanly via Manifold3D."""
-    tm = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces, process=True)
-    verts = np.asarray(tm.vertices, dtype=np.float64)
-    faces = np.asarray(tm.faces, dtype=np.int32)
+    verts, faces = weld(mesh.vertices, mesh.faces)
     norms = _smooth_vertex_normals(verts, faces)
     inner = MeshData(verts - norms * float(thickness), faces).fix_winding()
     return csg_subtract(mesh, inner)

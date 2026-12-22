@@ -54,9 +54,35 @@ _GRAD3 = np.array(
 ) / np.sqrt(2.0)
 
 
+def _perlin2d_grid(x: np.ndarray, y: np.ndarray, p: np.ndarray, period: int | None) -> np.ndarray:
+    """Perlin noise on a regular grid: interpolate each lattice row along x once, then blend rows along y."""
+    xi, yi = np.floor(x).astype(np.int64), np.floor(y).astype(np.int64)
+    xf, yf = x - xi, (y - yi)[:, None]
+    y0 = int(yi.min())
+    rows = np.arange(y0, int(yi.max()) + 2)
+
+    def wrap(i: np.ndarray) -> np.ndarray:
+        return (np.mod(i, int(period)) if period else i) & 255
+
+    def gradients(cols: np.ndarray) -> np.ndarray:
+        return _GRAD2[p[p[wrap(cols)][None, :] + wrap(rows)[:, None]] & 7]
+
+    a, b, u = gradients(xi), gradients(xi + 1), _fade(xf)
+    along_x = _lerp(a[..., 0] * xf, b[..., 0] * (xf - 1.0), u)
+    along_y = _lerp(a[..., 1], b[..., 1], u)
+    r = yi - y0
+    low = along_x[r] + along_y[r] * yf
+    high = along_x[r + 1] + along_y[r + 1] * (yf - 1.0)
+    return _lerp(low, high, _fade(yf)) * 1.41421356
+
+
 def perlin2d(x: np.ndarray, y: np.ndarray, seed: int = 0, period: int | None = None) -> np.ndarray:
     """Vectorized 2D Perlin gradient noise (optionally exact-periodic!) returning values roughly in [-1, 1]."""
     p = _perm_table(seed)
+    if np.ndim(x) == 2 and x.shape == np.shape(y) and x.size and np.all(x == x[:1]) and np.all(y == y[:, :1]):
+        # Lattice rows are only worth it when the grid is finer than the noise.
+        if np.ptp(y[:, 0]) < 2 * len(y):
+            return _perlin2d_grid(x[0], y[:, 0], p, period)
     xi = np.floor(x).astype(np.int32)
     yi = np.floor(y).astype(np.int32)
     xf = x - xi

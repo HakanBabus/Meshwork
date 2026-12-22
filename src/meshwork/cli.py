@@ -1,4 +1,4 @@
-"""Command-line interface (`meshwork` v0.2.1) for building, deep inspection, HD rendering, viewing, and MCP."""
+"""Command-line interface (`meshwork`) for building, deep inspection, HD rendering, viewing, and MCP."""
 
 from __future__ import annotations
 
@@ -9,12 +9,15 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import inspect_mesh_file, load_scene_script, render_camera_shot, repair_mesh_file
+from . import __version__, inspect_mesh_file, load_scene_script, render_camera_shot, repair_mesh_file
 from .docs_catalog import get_docs
+from .forge import run_forge
 from .io.viewer import write_html_viewer
+from .render import ENVIRONMENT_NAMES
+from .render.pathtracer import VIEWS
 
 _RENDER_MODES = ["pbr", "part_id", "wireframe", "xray", "closeup", "isolate", "catalog", "slice", "minimap", "hero", "camera"]
-_LIGHT_MODES = ["studio", "daylight", "golden_hour", "night_stadium"]
+_LIGHT_MODES = list(ENVIRONMENT_NAMES)
 
 
 def _run_render(scene, args: argparse.Namespace, out_path: str) -> Path:
@@ -52,9 +55,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     scene = load_scene_script(args.script)
     t_build = time.perf_counter() - t0
 
-    if args.audit:
+    if args.audit or args.strict:
         rep = scene.audit(check_grounding=args.check_grounding)
         print(rep.to_compact_text(include_contacts=args.contacts))
+        if args.strict and not rep.passed:
+            return 2
     else:
         print(scene.summary())
 
@@ -90,7 +95,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         print(json.dumps(rep.to_dict(), indent=2))
     else:
         print(rep.to_compact_text(include_contacts=args.contacts))
-    return 0 if rep.error_count == 0 else 2
+    return 2 if rep.error_count or (args.strict and rep.warning_count) else 0
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -140,8 +145,49 @@ def cmd_repair(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_photo(args: argparse.Namespace) -> int:
+    # A focused photo is a check, so it is quick unless told otherwise.
+    args.size = args.size or ((960, 600) if args.focus else (1600, 1000))
+    args.samples = args.samples or (32 if args.focus else 96)
+    scene = load_scene_script(args.script)
+    out = scene.photo(
+        args.out,
+        view=args.view,
+        lighting=args.lighting,
+        resolution=tuple(args.size),
+        samples=args.samples,
+        eye=args.eye,
+        target=args.target,
+        fov=args.fov,
+        focus=args.focus,
+        zoom=args.zoom,
+        fstop=args.fstop,
+        exposure=args.exposure,
+        hide=args.hide,
+        solo=args.solo,
+    )
+    print(f"PHOTO: {out} ({scene.metadata['last_photo']['seconds']}s, {args.samples} samples)")
+    return 0
+
+
+def cmd_critique(args: argparse.Namespace) -> int:
+    report = load_scene_script(args.script).critique()
+    print(report.to_text(limit=20))
+    return 0 if report.passed else 2
+
+
+def cmd_forge(args: argparse.Namespace) -> int:
+    code, message = run_forge(args.directory, ship=not args.check)
+    print(message)
+    return code
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
-    from .mcp_server import main as mcp_main
+    try:
+        from .mcp_server import main as mcp_main
+    except ModuleNotFoundError as exc:
+        print(f"The MCP server needs '{exc.name}'. Install it with: pip install \"meshwork[mcp]\"", file=sys.stderr)
+        return 1
 
     mcp_main()
     return 0
@@ -165,15 +211,16 @@ def _add_render_flags(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="meshwork", description="Meshwork v0.2.1 — Agent-native 3D modeling CLI")
+    p = argparse.ArgumentParser(prog="meshwork", description=f"Meshwork {__version__} — Agent-native 3D modeling CLI")
     sub = p.add_subparsers(dest="command", required=True)
 
     pb = sub.add_parser("build", help="Run a modeling script, audit, render, and export")
     pb.add_argument("script", help="Path to Python modeling script")
-    pb.add_argument("--out", "-o", help="Export model path (.glb/.gltf/.obj/.stl/.ply)")
+    pb.add_argument("--out", "-o", help="Export model path (.glb/.gltf/.obj/.stl/.ply/.3mf/.usdz/.step)")
     pb.add_argument("--render", "-r", help="Render diagnostic contact sheet PNG path")
     _add_render_flags(pb)
     pb.add_argument("--audit", action="store_true", help="Run spatial/topological audit")
+    pb.add_argument("--strict", action="store_true", help="Fail on audit warnings or errors before writing outputs")
     pb.add_argument("--contacts", action="store_true", help="Include contact graph in audit")
     pb.add_argument("--check-grounding", action="store_true")
     pb.add_argument("--viewer", nargs="?", const=True, default=False, help="Also generate standalone HTML viewer")
@@ -190,6 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--contacts", action="store_true")
     pa.add_argument("--check-grounding", action="store_true")
     pa.add_argument("--json", action="store_true")
+    pa.add_argument("--strict", action="store_true", help="Fail on audit warnings as well as errors")
     pa.set_defaults(func=cmd_audit)
 
     pi = sub.add_parser("inspect", help="Deep programmatic inspection: part, instances, region, raycast, measure")
@@ -219,12 +267,42 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--check-only", action="store_true", help="Only print Meshy/STL mesh health metrics without saving")
     prep.set_defaults(func=cmd_repair)
 
+    pf = sub.add_parser("forge", help="Guided build: checks brief, spec, mesh, craft, and review, then ships")
+    pf.add_argument("directory", help="Build folder (created on first run)")
+    pf.add_argument("--check", action="store_true", help="Run the gates without exporting")
+    pf.set_defaults(func=cmd_forge)
+
+    ph = sub.add_parser("photo", help="Path-trace a finished image (OpenGL 4.3)")
+    ph.add_argument("script")
+    ph.add_argument("--out", "-o", required=True)
+    ph.add_argument("--view", default="hero", choices=list(VIEWS))
+    ph.add_argument("--lighting", default="studio", choices=_LIGHT_MODES)
+    ph.add_argument("--size", nargs=2, type=int, metavar=("W", "H"), help="Default 1600 1000, or 960 600 with --focus")
+    ph.add_argument("--samples", type=int, help="Default 96, or 32 with --focus")
+    ph.add_argument("--eye", nargs=3, type=float, metavar=("X", "Y", "Z"))
+    ph.add_argument("--target", nargs=3, type=float, metavar=("X", "Y", "Z"))
+    ph.add_argument("--fov", type=float, default=30.0)
+    ph.add_argument("--focus", help="Part or group to frame")
+    ph.add_argument("--zoom", type=float, default=1.0)
+    ph.add_argument("--fstop", type=float, help="Depth of field, e.g. 2.8")
+    ph.add_argument("--exposure", type=float, default=1.0)
+    ph.add_argument("--hide", nargs="+")
+    ph.add_argument("--solo", nargs="+")
+    ph.set_defaults(func=cmd_photo)
+
+    pc = sub.add_parser("critique", help="Score craftsmanship out of 100")
+    pc.add_argument("script")
+    pc.set_defaults(func=cmd_critique)
+
     pm = sub.add_parser("mcp", help="Run Meshwork stdio MCP server")
     pm.set_defaults(func=cmd_mcp)
     return p
 
 
 def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
     rc = args.func(args)

@@ -12,6 +12,7 @@ from meshwork import (
     cylinder,
     extrude,
     loft_along_curve,
+    mat4_trs,
     mat_carbon_fiber,
     mat_leather,
     mat_metal,
@@ -293,6 +294,11 @@ def build() -> Scene:
     )
 
     scene.ground_all(0.0)
+    # Set the finished length from the butt cap to the outside of the bumper guard.
+    bmin, bmax = scene.bounds()
+    length_scale = mat4_trs(scale=(1.0, (27 * 0.0254) / (bmax[1] - bmin[1]), 1.0))
+    for part in scene.parts.values():
+        part.transform = length_scale @ part.transform
     return scene
 
 

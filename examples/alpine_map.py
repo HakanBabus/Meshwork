@@ -361,7 +361,7 @@ def build() -> Scene:
         (*pad_tower, 5.2),
         (*pad_well, 4.0),
     ]
-    pine_tpl = procedural_pine_tree(height=6.8, crown_radius=1.95, seed=108)
+    pine_tpl = procedural_pine_tree(height=6.8, crown_radius=1.75, seed=108, detail=0.55)
     scene.scatter_on_terrain(
         "pine_forest",
         pine_tpl,
@@ -376,7 +376,7 @@ def build() -> Scene:
         margin=2.8,
     )
 
-    oak_tpl = procedural_oak_tree(height=6.2, canopy_radius=2.5, seed=77)
+    oak_tpl = procedural_oak_tree(height=6.2, canopy_radius=2.5, seed=77, detail=0.7)
     scene.scatter_on_terrain(
         "village_oaks",
         oak_tpl,

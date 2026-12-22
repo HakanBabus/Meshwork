@@ -1,0 +1,21 @@
+{
+  "subject": "40 mm three-register mechanical chronograph on a leather strap (original design, no brand)",
+  "sources": [
+    "assumption: 40 mm case, 47-48 mm lug to lug, 20 mm lug width and ~13 mm height are typical for sports chronographs",
+    "assumption: registers at 3/6/9, tachymeter bezel, screw-down crown at 3 with pushers at 2 and 4"
+  ],
+  "size_m": {"w": 0.0458, "h": 0.0600, "d": 0.0605, "tol": 0.06},
+  "parts": {
+    "silhouette": ["case_mid", "lugs", "strap"],
+    "structure": ["bezel", "tachymeter", "crystal", "crown", "pushers", "caseback", "buckle"],
+    "detail": ["indices", "lume", "hand_*", "sub_ring_*", "sub_hand_*", "stitches", "spring_bars"]
+  },
+  "materials": ["brushed steel", "polished steel", "sapphire crystal", "black ceramic", "blue sunburst dial", "tan leather"],
+  "checks": [
+    {"part": "strap", "axis": "w", "expect": 0.020, "tol": 0.02}
+  ],
+  "closeup": "dial",
+  "lighting": "studio_dark",
+  "reference_image": "",
+  "waive": {}
+}

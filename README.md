@@ -1,220 +1,176 @@
 <div align="center">
 
-# ⬡ MESHWORK
+**English** · [Türkçe](README.tr.md)
 
-### The 3D engine built for AI agents, not for mice.
+# Meshwork
 
-**Describe a stadium. Get a stadium.** &nbsp;·&nbsp; 7M-triangle arenas, watertight laptops, whole alpine valleys — procedurally built, self-audited and rendered on your GPU in seconds.
+**3D models your AI agent can actually finish.**
 
-![Python](https://img.shields.io/badge/python-3.11%20→%203.13-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-13%20passing-2ea44f)
-![Geometry](https://img.shields.io/badge/mesh%20health-0%20open%20·%200%20non--manifold%20·%200%20inverted-00c2ff)
-![MCP](https://img.shields.io/badge/MCP-ready-8A2BE2)
-![Engine](https://img.shields.io/badge/CSG-Manifold3D-orange)
+Game props, products, rooms, and whole worlds, written as Python and checked before they ship.
 
-<br/>
+[![Tests](https://github.com/HakanBabus/Meshwork/actions/workflows/tests.yml/badge.svg)](https://github.com/HakanBabus/Meshwork/actions/workflows/tests.yml)
+![Python 3.11 to 3.13](https://img.shields.io/badge/python-3.11–3.13-3776AB?logo=python&logoColor=white)
+![MCP ready](https://img.shields.io/badge/MCP-ready-8A2BE2)
+![MIT license](https://img.shields.io/badge/license-MIT-2ea44f)
 
-<img src="docs/assets/hero_stadium.jpg" alt="Aether Arena — 7.1M triangle stadium built entirely by script" width="920"/>
+<img src="docs/assets/living_room.jpg" alt="Living room at dusk with a lit fireplace, a cream sofa, a patterned rug, and warm lamps" width="100%"/>
 
-<sub><b>Aether Arena</b> · 216 × 178 × 56 m · 7,149,496 faces · 12,904 individually colored seats · 28 roof trusses · 2048px FIFA pitch — one Python script, one GPU draw call for the seats.</sub>
-
-<sub>💬 <b>Prompt:</b> <i>"Build a UEFA-grade football stadium with twin mega-arches, a regulation FIFA pitch, colored seating tiers, floodlights and Jumbotrons. Show it at night."</i></sub>
+[Start](#start) · [How it works](#agents-stop-too-early-meshwork-doesnt-let-them) · [Gallery](#gallery) · [Agent skill](skills/meshwork/SKILL.md) · [MCP](docs/MCP_SETUP.md)
 
 </div>
 
----
+## One sentence made that room
 
-## Why Meshwork?
+> Read `skills/meshwork/SKILL.md`, then build a **cozy modern living room** in `output/living_room`.
 
-Blender is a phenomenal tool — **for humans**. It's built around a viewport, a mouse, and a million UI buttons. Hand it to an AI agent and you get fragile `bpy` scripts, blind `(x, y, z)` guesswork, and models that look right until you rotate the camera.
+That was the whole request. Claude Sonnet 5.6 took 12 minutes and three review rounds. It chose the furniture, the fireplace, and the light itself, and nobody edited its [model.py](examples/living_room/model.py) afterwards. <sub>The picture was rendered later from the same script, after we improved the floorboard material.</sub>
 
-**Meshwork is what a 3D suite looks like when the user is an agent.**
+## Agents stop too early. Meshwork doesn't let them.
 
-|  | Blender (`bpy`) | OpenSCAD-style CSG | **Meshwork** |
-| :--- | :--- | :--- | :--- |
-| **Built for** | Humans + viewport | Engineers, blocky parts | **AI agents, end-to-end** |
-| **Placing parts** | Blind coordinate math | Manual transforms | **Semantic sockets** — `attach`, `seat_on`, `align` |
-| **Organic shapes** | BMesh / modifier stacks | Very limited | **Sweeps, lofts, Loop subdivision, SDF, displacement** |
-| **Whole worlds** | Heavy manual scripting | ✗ | **Eroded terrain, rivers, roads, instanced forests** |
-| **Is the mesh valid?** | You find out in Meshy/Slicer | Usually | **Guaranteed watertight, audited on every part** |
-| **Seeing the result** | Slow Cycles / EEVEE setup | Flat shaded | **HDR PBR + bloom + shadows in < 100 ms, from any camera, inside any room** |
-| **Spatial awareness** | None | Basic | **Contact graph, raycasts, sightlines, measurements** |
-| **10,000+ repeated objects** | Painful | ✗ | **True GPU instancing + per-instance colors** |
-| **Token cost** | Enormous scripts | Low | **6-tool MCP server, ~550 tokens of schema** |
+Ask an agent for a 3D model and you usually get grey boxes and a cheerful "done". Meshwork puts the agent through one command that keeps saying no until the work holds up:
 
-> Meshwork isn't trying to replace Blender's sculpting, animation or Cycles. It's the thing you give an agent so it can **build, check and ship** real 3D assets without a human in the loop.
-
----
-
-## ✨ What makes it different
-
-### 🔩 Zero blind coordinate math
-Every part exposes named **sockets** — `top`, `bottom`, `front`, `back`, `left`, `right`, `center`, plus `start` / `mid` / `end` on curves. Parts snap together by meaning, not by magic numbers.
-
-```python
-from meshwork import *
-
-def build() -> Scene:
-    scene = Scene("mallet")
-    shaft = scene.add("shaft", cylinder(0.03, 0.6, bevel=0.004), material=mat_wood("ash"))
-    head  = scene.add("head",  box(0.3, 0.08, 0.08, bevel=0.01), material=mat_forged_steel())
-    scene.attach(head, "bottom", shaft, "top", embed=0.005)   # no coordinates. ever.
-    scene.ground_all(0.0)
-    return scene
+```console
+$ uv run meshwork forge examples/chronograph
+brief > build 4.0s > spec > MESH FAIL
+  - OPEN_EDGES buckle: 6 open boundary edges in float32 precision.
+NEXT: fix the geometry in model.py.
 ```
 
-### 🔎 It researches before it draws
-An agent that guesses builds a *generic* laptop. Meshwork's skill makes research **step zero**: identify the exact make, model or standard, look up real dimensions, parts, materials and signature details (web search, spec sheets, regulations), and write them into a spec at the top of the script. The finished renders are then checked against that spec, so the model matches the real thing, not the agent's imagination. No web access? It states its assumptions instead of silently inventing.
+Each run checks the gates in order, stops at the first problem, and prints one next step.
 
-### 💧 Always-valid, watertight geometry
-Every generator ships **0 open edges · 0 non-manifold edges · 0 inverted normals · 0 zero-area triangles** — checked in float32 export precision. Models go straight into Meshy, slicers and game engines. `meshwork repair` even fixes *other people's* broken `.glb` / `.stl` / `.obj` files for free.
+```mermaid
+flowchart LR
+  A[Brief] --> B[Build] --> C[Spec] --> D[Mesh] --> E[Craft] --> F[Look] --> G([Shipped])
+  F -- fix what looks cheapest --> B
+```
 
-### 👁 Inspection that never lies
-Agents are told to *never* approve a big scene from one zoomed-out shot. Meshwork makes the whole ladder cheap:
+| Gate | The agent can't pass until |
+| :-- | :-- |
+| **Brief** | it has named the exact subject, its sources, and its real size |
+| **Build** | the script runs; a wrong call gets the right signature back |
+| **Spec** | measured size, parts, and triangle budget match the brief |
+| **Mesh** | geometry is closed, clean, and nothing floats |
+| **Craft** | it scores 80/100 on edges, facets, detail, finishes, texture scale, and flickering coplanar faces |
+| **Look** | it has reviewed the renders, named the weakest part, and changed it; two rounds at least |
 
-| Gate | Tool |
-| :--- | :--- |
-| **Math** | `audit()` · `raycast()` sightlines · `inspect_instances()` · `measure()` |
-| **Macro** | `3x2` sheets · top-down `minimap` with metric grid |
-| **Every repeated asset** | `catalog` — each seat, tree and goal alone at 100% frame fill |
-| **Inside the building** | `hide=["roof_*"]` · `slice` cutaways · `xray` |
-| **Human eye** | free POV `camera` + multi-shot `tour` from seat level, pitch level, street level |
-
-### ⚡ Absurdly fast
-No per-vertex Python loops. NumPy vectorization + OpenGL hardware instancing: **10,000–50,000+ instances build and render in under 3 seconds.**
-
-### 🎨 Real materials, real signage
-Procedural PBR (wood, forged steel, carbon fiber, granite, bark…) and a high-res **`TextureCanvas`** for razor-sharp pitch markings, scoreboards, LED ribbons and logos — upright and unmirrored in the preview **and** in the exported `.glb`.
-
----
-
-## 🖼 Showcase
-
-Every model below is **one script in [`examples/`](examples/)**, passes `audit()` with 0 errors, and exports as a watertight `.glb` + a standalone interactive Three.js viewer.
+Then you get `model.glb`, two LODs for game assets, a browser viewer, and a finished hero image.
 
 <table>
 <tr>
-<td width="50%"><img src="docs/assets/laptop.jpg" alt="MSI Thin 15 laptop"/><br/><b>MSI Thin 15</b><br/><sub>360 × 245 × 334 mm · 33 parts · CSG-carved ports & vents · 84 backlit keys · 19.5K faces</sub><br/><br/>💬 <sub><i>"Model an MSI Thin 15 gaming laptop, open at 110°: real I/O ports, backlit keyboard, thermal vents, upright logos and palmrest stickers."</i></sub></td>
-<td width="50%"><img src="docs/assets/hall.jpg" alt="Championship table tennis hall"/><br/><b>Championship Table Tennis Hall</b><br/><sub>33 × 24 × 11 m · 99 parts + 21 instance groups · 4 regulation courts · Warren trusses · 339K faces<br/>Built by an external agent from a <b>one-sentence prompt</b>.</sub><br/><br/>💬 <sub><i>"Build a championship table tennis hall."</i></sub></td>
+<td width="50%"><img src="docs/assets/watch_before.jpg" alt="First round: the watch dial is buried under bare steel"/></td>
+<td width="50%"><img src="docs/assets/watch_after.jpg" alt="Final: a detailed blue chronograph on a leather strap"/></td>
 </tr>
 <tr>
-<td width="50%"><img src="docs/assets/alpine.jpg" alt="Alpine river valley map"/><br/><b>Alpine River Valley</b><br/><sub>64 × 64 m eroded terrain · river, stone bridge, cottages, watchtower · 58 pines, 14 oaks, 32 boulders · 884K faces</sub><br/><br/>💬 <sub><i>"Make a 64 m alpine river valley: eroded mountains, a river, a stone arch bridge, cottages, a watchtower and a pine and oak forest."</i></sub></td>
-<td width="50%"><img src="docs/assets/racket.jpg" alt="Carbon tennis racket"/><br/><b>Pro Carbon Tennis Racket</b><br/><sub>0.692 m (exact 27") · 16×19 interwoven 3D strings · carbon twill · helical overgrip · 22K faces</sub><br/><br/>💬 <sub><i>"Make a pro carbon tennis racket at exact 27 inches: woven strings, carbon twill, helical overgrip and a dampener."</i></sub></td>
+<td><b>Before.</b> Every numeric check passed with the dial buried inside the case. The forced review caught it. <sub>(Bug recreated for this picture.)</sub></td>
+<td><b>Shipped.</b> After the review rounds. <a href="examples/chronograph/model.py">Source</a></td>
 </tr>
 </table>
 
-| Showcase | Script | Faces | Mesh health | Audit |
-| :--- | :--- | ---: | :---: | :---: |
-| UEFA Aether Arena | `examples/football_stadium.py` | 7,149,496 | 0 / 0 / 0 / 0 | ✅ |
-| Alpine River Valley | `examples/alpine_map.py` | 879,358 | 0 / 0 / 0 / 0 | ✅ |
-| Table Tennis Hall | `examples/table_tennis_hall.py` | 339,500 | 0 / 0 / 0 / 0 | ✅ |
-| Tennis Racket | `examples/tennis_racket.py` | 22,552 | 0 / 0 / 0 / 0 | ✅ |
-| MSI Thin 15 | `examples/msi_thin_15.py` | 19,578 | 0 / 0 / 0 / 0 | ✅ |
-| Forged Pickaxe | `examples/pickaxe.py` | 13,392 | 0 / 0 / 0 / 0 | ✅ |
+## Start
 
-<sub>Measured on an RTX 3050 Laptop GPU.</sub>
-
-<sub>💬 <b>Pickaxe prompt:</b> <i>"Make a forged medieval pickaxe with hammered steel, riveted langets, brass ferrules and a leather-wrapped grip."</i></sub>
-
----
-
-## 🚀 Quick start
+You need [uv](https://docs.astral.sh/uv/) and a GPU with OpenGL 4.3 for final images (3.3 is enough for previews).
 
 ```bash
-git clone https://github.com/HakanBabus/Meshwork.git && cd Meshwork
-uv sync --python 3.12 --extra dev
-uv run pytest
+git clone https://github.com/HakanBabus/Meshwork.git
+cd Meshwork
+uv sync
+uv run meshwork forge output/my_model
 ```
 
-Build a model, audit it, render a contact sheet, export a `.glb` and an interactive viewer — in one command:
+Then tell your agent:
 
-```bash
-uv run meshwork build examples/football_stadium.py \
-    --out output/football_stadium.glb \
-    --render output/stadium_3x2.png --layout 3x2 --lighting golden_hour \
-    --audit --viewer
-```
+> Read `skills/meshwork/SKILL.md`, then build a **game-ready sci-fi supply crate under 15k triangles** in `output/crate`.
 
-Look closer — at *anything*:
-
-```bash
-# Every tree, alone, at 100% frame fill
-uv run meshwork render examples/alpine_map.py --out output/trees.png --mode isolate --focus pine_forest
-uv run meshwork render examples/alpine_map.py --out output/catalog.png --mode catalog
-
-# Peel the roof off and stand on the pitch
-uv run meshwork render examples/football_stadium.py --out output/bowl.png --hide "roof_*" "floodlight_*" --lighting daylight
-uv run meshwork render examples/football_stadium.py --out output/pov.png --mode camera \
-    --eye 36 1.8 2.5 --target 58 5.5 0 --fov 50 --lighting night_stadium
-
-# Fix a broken mesh from anywhere
-uv run meshwork repair broken.glb --out fixed.glb
-```
-
-**Lighting presets:** `studio` · `daylight` · `golden_hour` · `night_stadium`
-
----
-
-## 🤖 Plug it into your agent
-
-Meshwork ships a **6-tool MCP server** with persistent sessions, transactional rollback on errors, and instant undo/redo — so an agent can iterate on a model the way you iterate in a viewport.
+For MCP clients, add the server. Its `forge` tool runs the same gates. Details are in [docs/MCP_SETUP.md](docs/MCP_SETUP.md).
 
 ```json
 {
   "mcpServers": {
     "meshwork": {
       "command": "uv",
-      "args": ["run", "--directory", "/path/to/Meshwork", "meshwork-mcp"]
+      "args": ["run", "--extra", "mcp", "--directory", "/path/to/Meshwork", "meshwork-mcp"]
     }
   }
 }
 ```
 
-| Tool | What the agent does with it |
-| :--- | :--- |
-| `scene_run` | Build or patch a scene; auto-rollback on error, auto-audit |
-| `scene_inspect` | `audit` · `contacts` · `raycast` · `instances` · `region` · `sockets` · `measure` |
-| `scene_render` | PBR, part-ID, wireframe, x-ray, close-up, isolate, catalog, slice, minimap, camera, tour |
-| `scene_edit` | `move` · `rotate` · `attach` · `seat_on` · `material` · `delete` · `undo` · `redo` |
-| `scene_export` | `.glb` `.gltf` `.obj` `.stl` `.ply` + single-file Three.js viewer |
-| `scene_docs` | On-demand API cheat sheets — nothing to memorize up front |
+## Light to run
 
-There's also a drop-in **agent skill** — [`skills/meshwork/SKILL.md`](skills/meshwork/SKILL.md) — that carries the entire API and the *Mastercraft* standard, so an agent can build from a one-line prompt **without ever reading engine source**. Full setup: [docs/MCP_SETUP.md](docs/MCP_SETUP.md).
+- The core install is 68 MB with NumPy included. MCP support and mesh repair are optional extras.
+- `import meshwork` takes about 0.7 s. The arcade cabinet goes from script to audited, textured GLB in about 3 s.
+- It writes GLB, glTF, USDZ, OBJ, STL, PLY, 3MF, and STEP itself, with no export libraries.
 
----
+<sub>Measured on a Windows laptop with Python 3.12.</sub>
 
-## 🧱 Under the hood
+## Easy on tokens
 
-```text
- Agent interfaces      MCP server · CLI · Python DSL · SKILL.md
-          │
- Semantic scene        sockets · constraints · hardware instancing · contact-graph auditor
-          │
- Geometry kernel       parallel-transport sweeps/lofts · revolve · Manifold3D CSG
-                       Loop+crease subdivision · displacement · SDF · eroded terrain
-          │
- Materials & export    procedural PBR · TextureCanvas · glTF 2.0 / GLB (true instancing)
-          │
- GPU studio            ModernGL · HDR + bloom · 2048px PCF shadows · MSAA · ACES filmic
+- The skill is about 1,400 tokens. API topics load only when needed.
+- A forge run prints nine lines at most.
+- Each review round is one image: the whole model twice, plus close-ups that move on to new parts every round.
+- Rendering is cached, so an unchanged model is never drawn twice.
+
+## Gallery
+
+<img src="docs/assets/shrine.jpg" alt="Red torii gate and a small shrine under a cherry tree, on a floating island at sunset" width="100%"/>
+
+<a href="examples/blossom_shrine/model.py">Blossom shrine</a> · 128,424 triangles, two LODs
+
+<img src="docs/assets/arcade.jpg" alt="Arcade cabinet with a glowing marquee, invaders on the screen, and lit coin slots" width="100%"/>
+
+<a href="examples/arcade_cabinet/model.py">Arcade cabinet</a> · 19,272 triangles, two LODs
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/laptop.jpg" alt="Gaming laptop with a lit keyboard"/><br/><a href="examples/msi_thin_15.py">Gaming laptop</a> · 19.5k triangles</td>
+<td width="50%"><img src="docs/assets/racket.jpg" alt="Carbon tennis racket"/><br/><a href="examples/tennis_racket.py">Tennis racket</a> · woven strings, 22.5k</td>
+</tr>
+<tr>
+<td><img src="docs/assets/stadium.jpg" alt="Football stadium at night"/><br/><a href="examples/football_stadium.py">Football stadium</a> · 12,904 seats, 7.1M</td>
+<td><img src="docs/assets/alpine.jpg" alt="Alpine valley diorama with a forest and watchtower"/><br/><a href="examples/alpine_map.py">Alpine valley</a> · eroded terrain and 72 trees, 1.6M</td>
+</tr>
+</table>
+
+Every image comes straight from Meshwork's own path tracer, with no Blender and no retouching:
+
+```bash
+uv run meshwork photo examples/msi_thin_15.py -o laptop.png --lighting studio_dark
 ```
 
-Design decisions, in depth: [ARCHITECTURE.md](ARCHITECTURE.md).
+## What a model looks like
 
-**Conventions:** right-handed · **Y-up** · meters · ground at `Y = 0` · OpenGL/glTF UVs (`v = 0` bottom-left).
+```python
+from meshwork import *
 
----
+def build() -> Scene:
+    s = Scene("lamp")
+    s.add("base", cylinder(0.09, 0.02, bevel=0.004), mat_metal("brass"))
+    s.add("stem", cylinder(0.008, 0.30, bevel=0.001), mat_metal("brass"))
+    s.attach("stem", "bottom", "base", "top", embed=0.002)
+    s.ground_all(0.0)
+    return s
+```
 
-## 📚 Docs
+Parts join by named sockets, so the agent isn't guessing coordinates. Underneath:
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — why it's built this way
-- [docs/MCP_SETUP.md](docs/MCP_SETUP.md) — connect Claude Code, Cursor, Antigravity, Windsurf…
-- [skills/meshwork/SKILL.md](skills/meshwork/SKILL.md) — the complete agent skill & API reference
-- [Modeling agent guidelines](agents-repo.md) — research, craftsmanship, and visual verification
-- `uv run meshwork docs all` — the same reference, from the CLI
+| | |
+| :-- | :-- |
+| **Shapes** | bevelled solids, sweeps, lofts, lathes, booleans, SDF blends |
+| **Soft goods** | pillows, upholstery, curtains, throws |
+| **Nature** | terrain with erosion and rivers, trees in three seasons, rocks, grass |
+| **Finishes** | wood, floorboards, metal, leather, stone, woven fabric, and a canvas for labels and artwork |
+| **Light** | eight presets, and every lamp in the scene really lights it |
+| **Scale** | hardware instancing for tens of thousands of copies |
 
-<div align="center">
-<br/>
+## Is it for you?
 
-**Build the thing. Check the thing. Ship the thing.**
+**Yes**, if you want game props, product shots, rooms, or environments from an agent, with textures and lighting included.
 
-</div>
+**Not yet**, if you need sculpted characters, rigging, or animation. Use Blender.
+
+**Maybe not**, if you need CAD parts with exact curved surfaces in milliseconds. [Sculta](https://github.com/wrong-nebula/sculta) suits that better; see the [honest comparison](docs/VS_SCULTA.md).
+
+## More
+
+[Agent skill](skills/meshwork/SKILL.md) · [MCP setup](docs/MCP_SETUP.md) · [Architecture](ARCHITECTURE.md) · [MIT license](LICENSE)
+
+Built something good? Open a pull request with its forge folder and we'll add it to the gallery.

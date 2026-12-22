@@ -1,0 +1,20 @@
+{
+  "subject": "1980s upright two-player arcade cabinet, game-ready prop (original artwork, no brand)",
+  "sources": [
+    "assumption: uprights of the period are about 1.8 m tall, 0.65 m wide, 0.80 m deep",
+    "assumption: 30 mm push buttons, 35 mm ball-top sticks, 19-inch 4:3 monitor, coin door about 0.26 x 0.32 m"
+  ],
+  "size_m": {"w": 0.65, "h": 1.80, "d": 0.80, "tol": 0.03},
+  "parts": {
+    "silhouette": ["side_left", "side_right", "cabinet_core"],
+    "structure": ["marquee", "screen_bezel", "control_panel", "coin_door", "kick_plate", "t_molding_*"],
+    "detail": ["button_*", "stick_*", "coin_slots", "speaker_slots", "screws", "feet", "vents"]
+  },
+  "materials": ["black laminate", "red T-molding", "chrome", "printed artwork", "glowing CRT", "backlit marquee"],
+  "triangle_budget": 30000,
+  "checks": [{"part": "marquee", "axis": "w", "expect": 0.60, "tol": 0.03}],
+  "closeup": "control_panel",
+  "lighting": "studio_dark",
+  "reference_image": "",
+  "waive": {}
+}

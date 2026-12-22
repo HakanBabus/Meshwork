@@ -1,4 +1,4 @@
-"""Regression tests ensuring all 3 showcase assets build fast and pass spatial audit cleanly."""
+"""Regression tests for the showcase scenes and their spatial audit results."""
 
 from __future__ import annotations
 
@@ -18,6 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
         ("examples/tennis_racket.py", True, 14),
         ("examples/alpine_map.py", False, 25),
         ("examples/football_stadium.py", False, 20),
+        ("examples/msi_thin_15.py", True, 33),
+        ("examples/table_tennis_hall.py", False, 99),
+        ("examples/chronograph/model.py", True, 30),
+        ("examples/arcade_cabinet/model.py", True, 25),
+        ("examples/blossom_shrine/model.py", True, 30),
+        ("examples/living_room/model.py", True, 100),
     ],
 )
 def test_showcase_audit_passes(script_rel: str, check_grounding: bool, min_parts: int):
@@ -25,3 +31,5 @@ def test_showcase_audit_passes(script_rel: str, check_grounding: bool, min_parts
     assert len(scene.parts) >= min_parts
     rep = scene.audit(check_grounding=check_grounding)
     assert rep.passed, rep.to_compact_text(include_contacts=True)
+    if script_rel == "examples/tennis_racket.py":
+        assert rep.dims_whd[1] == pytest.approx(27 * 0.0254, abs=1e-8)

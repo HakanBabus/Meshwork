@@ -1,6 +1,8 @@
 """Headless GPU PBR renderer and deep visual inspection studio."""
 
+from .environment import ENVIRONMENT_NAMES
 from .gpu_renderer import LIGHTING_PRESETS, HeadlessGPURenderer, part_id_palette
+from .pathtracer import render_photo
 from .sheets import (
     render_camera_shot,
     render_catalog_sheet,
@@ -10,6 +12,8 @@ from .sheets import (
 )
 
 __all__ = [
+    "ENVIRONMENT_NAMES",
+    "render_photo",
     "HeadlessGPURenderer",
     "LIGHTING_PRESETS",
     "part_id_palette",

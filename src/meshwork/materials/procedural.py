@@ -66,25 +66,35 @@ def _to_u8_rgb(arr: np.ndarray) -> np.ndarray:
     return np.clip(arr * 255.0, 0, 255).astype(np.uint8)
 
 
+def _streaks(u: np.ndarray, v: np.ndarray, across: int, along: int, seed: int) -> np.ndarray:
+    """Noise stretched along `v`, seamless on both axes: periodic across, cross-faded along."""
+    n0 = perlin2d(u * across, v * along, seed=seed, period=across)
+    n1 = perlin2d(u * across, (v - 1.0) * along + across, seed=seed, period=across)
+    return (n0 * (1.0 - v) + n1 * v) / np.sqrt((1.0 - v) ** 2 + v**2)
+
+
 def _gen_wood(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Flat-sawn timber: growth rings drifting along `v`, with fine fibres and open pores."""
     u, v = _grid(size)
     c1 = np.array(params.get("light", [0.64, 0.45, 0.27]), dtype=np.float64)
     c2 = np.array(params.get("dark", [0.38, 0.23, 0.12]), dtype=np.float64)
-    rings = float(params.get("rings", 11.0))
+    rings = max(int(round(float(params.get("rings", 11.0)))), 1)
     rough = float(params.get("roughness", 0.56))
     seed = int(params.get("seed", 11))
+    fine = int(params.get("fine", 1))  # larger for tiles that span several boards
 
-    warp = _tileable_fbm(u, v, freq=3.5, octaves=4, seed=seed) * 0.22
-    fibers = _tileable_fbm(u * 4.0, v * 0.6, freq=8.0, octaves=3, seed=seed + 19) * 0.5 + 0.5
-    ring_val = np.sin((u * rings + warp * rings) * 2.0 * np.pi) * 0.5 + 0.5
-    ring_sharp = ring_val ** 0.65
-    blend = np.clip(0.68 * ring_sharp + 0.32 * fibers, 0.0, 1.0)
+    drift = _streaks(u, v, 3 * fine, 2, seed) * 1.5 + _streaks(u, v, 9, 3, seed + 3) * 0.35
+    phase = (u * rings + drift) % 1.0
+    ring = np.where(phase < 0.82, (phase / 0.82) ** 2.2, 1.0 - (phase - 0.82) / 0.18)  # slow earlywood, abrupt latewood
+    fibre = _streaks(u, v, 90 * fine, 3 * fine, seed + 19) * 0.6 + _streaks(u, v, 210 * fine, 7 * fine, seed + 23) * 0.4
+    pores = np.clip(_streaks(u, v, 260 * fine, 22 * fine, seed + 29) * 3.0 - 0.95, 0.0, 1.0)
+    tone = _tileable_fbm(u, v, freq=2.0, octaves=2, seed=seed + 31)
 
-    albedo = c2[None, None, :] * (1.0 - blend[..., None]) + c1[None, None, :] * blend[..., None]
-    r_map = np.clip(rough + (0.5 - blend) * 0.16, 0.2, 0.95)
-    m_map = np.zeros_like(r_map)
-    height = 0.65 * fibers + 0.35 * ring_val
-    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(height, strength=1.8)
+    dark = np.clip(0.62 * ring + 0.35 * fibre + 0.28 * tone + 0.12, 0.0, 1.0)
+    albedo = (c1 * (1.0 - dark[..., None]) + c2 * dark[..., None]) * (1.0 - 0.45 * pores[..., None])
+    r_map = np.clip(rough + 0.10 * dark + 0.22 * pores - 0.05, 0.2, 0.95)
+    height = 0.5 - 0.20 * ring + 0.10 * fibre - 0.5 * pores
+    return _to_u8_rgb(albedo), _pack_mr(r_map, np.zeros_like(r_map)), height_to_normal(height, strength=0.9)
 
 
 def _gen_forged_metal(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -116,13 +126,11 @@ def _gen_brushed_metal(size: int, params: dict[str, Any]) -> tuple[np.ndarray, n
     rough = float(params.get("roughness", 0.24))
     seed = int(params.get("seed", 37))
 
-    streaks = _tileable_fbm(u * 0.5, v * 12.0, freq=5.0, octaves=3, seed=seed) * 0.5 + 0.5
-    micro = _tileable_fbm(u, v, freq=12.0, octaves=2, seed=seed + 7) * 0.5 + 0.5
-    albedo = np.clip(base[None, None, :] * (0.90 + 0.18 * streaks[..., None]), 0.0, 1.0)
-    r_map = np.clip(rough + (0.5 - streaks) * 0.12, 0.08, 0.75)
-    m_map = np.full_like(r_map, metallic)
-    height = 0.75 * streaks + 0.25 * micro
-    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(height, strength=1.4)
+    line = _streaks(v, u, 240, 3, seed) * 0.6 + _streaks(v, u, 110, 2, seed + 5) * 0.4
+    smudge = _tileable_fbm(u, v, freq=3.0, octaves=3, seed=seed + 7)
+    albedo = np.clip(base * (0.97 + 0.05 * line[..., None]), 0.0, 1.0)
+    r_map = np.clip(rough + 0.10 * line + 0.05 * smudge, 0.04, 0.9)
+    return _to_u8_rgb(albedo), _pack_mr(r_map, np.full_like(r_map, metallic)), height_to_normal(line, strength=0.10)
 
 
 def _gen_carbon_fiber(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -148,7 +156,7 @@ def _gen_carbon_fiber(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np
     albedo = dark[None, None, :] * (1.0 - tone[..., None]) + light[None, None, :] * tone[..., None]
     r_map = np.where(warp, rough, rough + 0.14)
     m_map = np.full_like(r_map, 0.18)
-    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(weave_h, strength=2.6)
+    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(weave_h, strength=0.7)
 
 
 def _gen_leather(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -159,7 +167,7 @@ def _gen_leather(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndar
     wrap_seams = bool(params.get("wrap_seams", False))
     seed = int(params.get("seed", 47))
 
-    f1, edge = worley2d(u * 28.0, v * 28.0, seed=seed, period=28)
+    f1, edge = worley2d(u * 64.0, v * 64.0, seed=seed, period=64)
     pebble = np.clip(1.0 - f1 * 1.25, 0.0, 1.0)
     grain = _tileable_fbm(u, v, freq=8.0, octaves=3, seed=seed + 5) * 0.5 + 0.5
 
@@ -176,7 +184,7 @@ def _gen_leather(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndar
         r_map = np.clip(r_map + 0.18 * groove, 0.25, 0.95)
 
     m_map = np.zeros_like(r_map)
-    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(height, strength=2.4)
+    return _to_u8_rgb(albedo), _pack_mr(r_map, m_map), height_to_normal(height, strength=1.1)
 
 
 def _gen_masonry(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -282,7 +290,76 @@ def _gen_terrain_detail(size: int, params: dict[str, Any]) -> tuple[np.ndarray, 
     return _to_u8_rgb(albedo), _pack_mr(r_map, np.zeros_like(r_map)), height_to_normal(h, strength=2.2)
 
 
+def _gen_fabric(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Woven or piled cloth. `threads` is the thread count across one tile."""
+    u, v = _grid(size)
+    base = np.array(params.get("base", [0.6, 0.55, 0.48]), dtype=np.float64)
+    kind = str(params.get("kind", "linen"))
+    seed = int(params.get("seed", 5))
+    n = int(params.get("threads", 48))
+    cloud = _tileable_fbm(u, v, freq=5.0, octaves=3, seed=seed)
+    if kind in ("linen", "canvas"):
+        slub = 0.0 if kind == "canvas" else 0.35
+        over = np.where((np.floor(u * n) + np.floor(v * n)) % 2 == 0, 1.0, 0.0)
+        warp = np.abs(np.sin(np.pi * u * n)) ** 0.7 * (1 + slub * _streaks(u, v, n, 5, seed + 1))
+        weft = np.abs(np.sin(np.pi * v * n)) ** 0.7 * (1 + slub * _streaks(v, u, n, 5, seed + 2))
+        height = 0.30 + 0.5 * np.where(over > 0, warp * (0.55 + 0.45 * np.abs(np.sin(np.pi * v * n))), weft * (0.55 + 0.45 * np.abs(np.sin(np.pi * u * n))))
+        tone, strength, rough = 0.74 + 0.36 * height + 0.05 * cloud, 1.5, 0.92
+    elif kind == "boucle":
+        f1, _ = worley2d(u * n * 0.5, v * n * 0.5, seed=seed, period=max(n // 2, 1))
+        curl = _tileable_fbm(u, v, freq=float(n), octaves=2, seed=seed + 4)
+        height = np.clip(1.0 - f1 * 0.95 + 0.22 * curl, 0.0, 1.0)
+        tone, strength, rough = 0.66 + 0.42 * height + 0.05 * cloud, 2.6, 0.97
+    elif kind == "knit":
+        m = max(n // 4, 2)
+        a = (u * m) % 1.0 - 0.5
+        stitch = (v * m * 1.6 + np.abs(a) * 1.3) % 1.0
+        height = np.clip(np.cos(np.pi * (np.abs(a) * 2 - 0.5) * 0.95), 0, 1) ** 0.6 * (0.35 + 0.65 * np.sin(np.pi * stitch))
+        tone, strength, rough = 0.62 + 0.46 * height + 0.04 * cloud, 2.6, 0.95
+    elif kind == "velvet":
+        nap = _tileable_fbm(u, v, freq=90.0, octaves=2, seed=seed + 3)
+        height = 0.5 + 0.18 * nap
+        tone, strength, rough = 0.92 + 0.30 * cloud + 0.06 * nap, 0.5, 0.72
+    else:
+        raise ValueError(f"Unknown fabric '{kind}'. Use linen, canvas, boucle, knit, or velvet.")
+    albedo = np.clip(base * tone[..., None], 0.0, 1.0)
+    return _to_u8_rgb(albedo), _pack_mr(np.full_like(u, rough), np.zeros_like(u)), height_to_normal(height, strength=strength)
+
+
+def _gen_planks(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Floorboards along `v`: each board is cut from a different place in the timber, with staggered end joints."""
+    boards = int(params.get("boards", 8))
+    wood, mr, _ = _gen_wood(size, {**params, "rings": 34.0, "fine": 3})
+    mean = wood.reshape(-1, 3).mean(axis=0)
+    wood = np.minimum(mean * 1.12 + (wood - mean) * 0.6, 255.0)  # boards at room scale read calmer than a close-up of timber
+    height = mr[..., 1].astype(np.float64) / 255.0
+    rng = np.random.default_rng(int(params.get("seed", 11)))
+    rough = float(params.get("roughness", 0.42))
+    albedo = np.empty((size, size, 3))
+    rmap, groove = np.empty((size, size)), np.zeros((size, size))
+    edges = np.round(np.linspace(0, size, boards + 1)).astype(int)
+    rows = np.arange(size)
+    line = max(size // 700, 1)
+    for k in range(boards):
+        a, b = edges[k], edges[k + 1]
+        first = int(rng.uniform(0, size / 2)) if boards > 1 else 0
+        for top, length in ((first, size // 2), (first + size // 2, size - size // 2)):
+            r = (top + np.arange(length)) % size
+            du, dv = rng.integers(0, size, 2)
+            tone = rng.uniform(0.80, 1.12) * np.array([1.0, rng.uniform(0.97, 1.02), rng.uniform(0.92, 1.03)])
+            src = np.ix_((rows[r] + dv) % size, (np.arange(a, b) + du) % size)
+            albedo[np.ix_(r, np.arange(a, b))] = wood[src] / 255.0 * tone
+            rmap[np.ix_(r, np.arange(a, b))] = rough + 0.5 * (height[src] - height.mean())
+            groove[np.ix_(r[:line], np.arange(a, b))] = 1.0
+        groove[:, a : a + line] = 1.0
+    albedo *= 1.0 - 0.62 * groove[..., None]
+    rmap = np.clip(rmap + 0.35 * groove, 0.15, 0.95)
+    return _to_u8_rgb(albedo), _pack_mr(rmap, np.zeros_like(rmap)), height_to_normal(0.5 - 0.35 * groove - 0.10 * height, strength=1.2)
+
+
 _GENERATORS = {
+    "fabric": _gen_fabric,
+    "planks": _gen_planks,
     "wood": _gen_wood,
     "forged_metal": _gen_forged_metal,
     "brushed_metal": _gen_brushed_metal,

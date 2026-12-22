@@ -1,11 +1,18 @@
 """Procedural PBR material library and TextureCanvas."""
 
-from .canvas import TextureCanvas, make_football_pitch_material, make_led_ribbon_material, make_scoreboard_material
+from .canvas import (
+    TextureCanvas,
+    make_football_pitch_material,
+    make_led_ribbon_material,
+    make_scoreboard_material,
+)
 from .pbr import (
     Material,
     mat_bark,
     mat_carbon_fiber,
+    mat_ceramic,
     mat_emissive,
+    mat_fabric,
     mat_foliage,
     mat_forged_steel,
     mat_from_textures,
@@ -13,6 +20,7 @@ from .pbr import (
     mat_leather,
     mat_metal,
     mat_paint,
+    mat_planks,
     mat_rubber,
     mat_solid,
     mat_stone,
@@ -31,8 +39,11 @@ __all__ = [
     "make_scoreboard_material",
     "mat_bark",
     "mat_carbon_fiber",
+    "mat_ceramic",
     "mat_emissive",
+    "mat_fabric",
     "mat_foliage",
+    "mat_planks",
     "mat_forged_steel",
     "mat_from_textures",
     "mat_glass",

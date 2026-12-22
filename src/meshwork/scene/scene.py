@@ -23,6 +23,7 @@ from ..core.math3d import (
     orthonormal_basis,
 )
 from ..core.mesh import MeshData, Socket, make_socket
+from ..core.topology import nearest
 from ..geometry.terrain import ScatterPoint, TerrainField
 from ..materials.pbr import Material, mat_solid, mat_terrain_biome, mat_water
 
@@ -553,6 +554,7 @@ class Scene:
         for grp in self.instances.values():
             if not grp.transforms or not grp.pieces:
                 continue
+            transforms = np.asarray(grp.transforms)
             # Sample corners of each template piece transformed by instance matrices
             for pc in grp.pieces:
                 if pc.mesh.triangle_count == 0:
@@ -567,10 +569,9 @@ class Scene:
                     ],
                     dtype=np.float64,
                 )
-                for mat in grp.transforms:
-                    wc = corners @ mat[:3, :3].T + mat[:3, 3]
-                    mins.append(wc.min(axis=0))
-                    maxs.append(wc.max(axis=0))
+                wc = corners @ transforms[:, :3, :3].transpose(0, 2, 1) + transforms[:, None, :3, 3]
+                mins.append(wc.min(axis=(0, 1)))
+                maxs.append(wc.max(axis=(0, 1)))
         if not mins:
             z = np.zeros(3, dtype=np.float64)
             return z, z.copy()
@@ -720,10 +721,7 @@ class Scene:
             info["world_min_xyz"] = [round(float(x), 3) for x in origins.min(axis=0)]
             info["world_max_xyz"] = [round(float(x), 3) for x in origins.max(axis=0)]
             if len(origins) >= 2:
-                from scipy.spatial import cKDTree
-
-                dists, _ = cKDTree(origins).query(origins, k=2)
-                nn = dists[:, 1]
+                nn = nearest(origins, origins, skip_self=True)
                 info["nearest_neighbor_m"] = {
                     "min": round(float(nn.min()), 3),
                     "median": round(float(np.median(nn)), 3),
@@ -838,15 +836,27 @@ class Scene:
 
         return audit_scene(self, **kwargs)
 
-    def export(self, path: str | Path) -> Path:
+    def critique(self, waive: dict[str, str] | None = None):
+        """Score craftsmanship out of 100 (edges, facets, detail tiers, materials, texture scale)."""
+        from .critique import critique_scene
+
+        return critique_scene(self, waive)
+
+    def export(self, path: str | Path, texture_limit: int | None = None) -> Path:
         from ..io.exporter import export_scene
 
-        return export_scene(self, path)
+        return export_scene(self, path, texture_limit)
 
     def render(self, path: str | Path, **kwargs: Any) -> Path:
         from ..render.sheets import render_sheet
 
         return render_sheet(self, path, **kwargs)
+
+    def photo(self, path: str | Path, **kwargs: Any) -> Path:
+        """Path-trace a finished image: `scene.photo("hero.png", lighting="studio_dark", view="low")`."""
+        from ..render.pathtracer import render_photo
+
+        return render_photo(self, path, **kwargs)
 
     def render_camera(self, path: str | Path, eye: Vec3Like, target: Vec3Like, **kwargs: Any) -> Path:
         from ..render.sheets import render_camera_shot

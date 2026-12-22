@@ -5,7 +5,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-import trimesh
 
 from ..core.mesh import MeshData, make_socket
 from ..core.profiles import Profile2D
@@ -74,8 +73,9 @@ def box(
     """Box primitive along (X=width, Y=height, Z=depth) with clean zero-degenerate 3D edge bevels."""
     w, h, d = float(width), float(height), float(depth)
     if bevel <= 1e-7:
-        tm = trimesh.creation.box(extents=[w, h, d])
-        mesh = MeshData.from_trimesh(tm, crease_angle=35.0)
+        corners = np.array([[x, y, z] for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]) * [w, h, d]
+        quads = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
+        mesh = MeshData(corners, np.array([t for a, b, c, e in quads for t in ((a, b, c), (a, c, e))]), crease_angle=35.0)
         if not center:
             mesh = mesh.translate(0.0, h * 0.5, 0.0)
         return mesh
@@ -246,8 +246,19 @@ def cone(radius: float = 0.5, height: float = 1.0, segments: int = 32, center: b
 
 def sphere(radius: float = 0.5, subdivisions: int = 3) -> MeshData:
     """Smooth geodesic icosphere."""
-    tm = trimesh.creation.icosphere(subdivisions=max(int(subdivisions), 1), radius=float(radius))
-    return MeshData.from_trimesh(tm, crease_angle=85.0).with_uv("box")
+    g = (1.0 + math.sqrt(5.0)) / 2.0
+    v = np.array([[-1, g, 0], [1, g, 0], [-1, -g, 0], [1, -g, 0], [0, -1, g], [0, 1, g], [0, -1, -g], [0, 1, -g], [g, 0, -1], [g, 0, 1], [-g, 0, -1], [-g, 0, 1]], dtype=np.float64)
+    f = np.array([[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]])
+    for _ in range(max(int(subdivisions), 1)):
+        edges = np.sort(f[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+        unique, index = np.unique(edges[:, 0] * len(v) + edges[:, 1], return_inverse=True)
+        mid = (index.reshape(-1, 3) + len(v)).T
+        v = np.vstack([v, v[unique // len(v)] + v[unique % len(v)]])
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        a, b, c = f.T
+        f = np.vstack([np.stack(t, axis=1) for t in ((a, mid[0], mid[2]), (b, mid[1], mid[0]), (c, mid[2], mid[1]), tuple(mid))])
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    return MeshData(v * float(radius), f, crease_angle=85.0)
 
 
 def capsule(radius: float = 0.25, height: float = 1.0, segments: int = 28, rings: int = 8, center: bool = True) -> MeshData:

@@ -29,6 +29,11 @@ class Material:
     normal_strength: float = 1.0
     uv_tiling: tuple[float, float] = (1.0, 1.0)
     custom_textures: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    transmission: float = 0.0  # 1.0 = clear glass (KHR_materials_transmission)
+    ior: float = 1.5
+    clearcoat: float = 0.0  # lacquer layer over the base (KHR_materials_clearcoat)
+    clearcoat_roughness: float = 0.05
+    emissive_strength: float = 1.0  # KHR_materials_emissive_strength
 
     def get_texture_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self.custom_textures is not None:
@@ -70,6 +75,49 @@ def mat_solid(
     )
 
 
+WOODS = {  # light grain, dark grain, roughness
+    "ash": ([0.72, 0.56, 0.36], [0.46, 0.31, 0.17], 0.54),
+    "oak": ([0.62, 0.43, 0.25], [0.35, 0.21, 0.11], 0.58),
+    "walnut": ([0.40, 0.26, 0.16], [0.20, 0.12, 0.07], 0.48),
+    "pine": ([0.78, 0.62, 0.40], [0.56, 0.40, 0.22], 0.62),
+    "dark_timber": ([0.29, 0.20, 0.13], [0.14, 0.09, 0.06], 0.72),
+}
+
+
+def mat_planks(species: str = "oak", board_width: float = 0.16, roughness: float = 0.42, seed: int = 11) -> Material:
+    """Timber floorboards at real size, running along Z on a floor. One texture tile holds eight boards."""
+    light, dark, _ = WOODS.get(species, WOODS["oak"])
+    return Material(
+        name=f"planks_{species}",
+        base_color=(1.0, 1.0, 1.0, 1.0),
+        roughness=float(roughness),
+        procedural="planks",
+        texture_size=1536,
+        proc_params={"light": light, "dark": dark, "boards": 8, "roughness": float(roughness), "seed": seed},
+        uv_tiling=(1.0 / (8.0 * board_width), 0.4 / (8.0 * board_width)),  # boards ten times longer than wide
+    )
+
+
+def mat_fabric(
+    kind: str = "linen",
+    color: tuple[float, float, float] = (0.66, 0.60, 0.51),
+    tiling: tuple[float, float] = (4.0, 4.0),
+    seed: int = 5,
+) -> Material:
+    """Cloth with a real weave: `linen`, `canvas`, `boucle`, `knit`, or `velvet`. Tiling counts repeats per metre."""
+    if kind not in ("linen", "canvas", "boucle", "knit", "velvet"):
+        raise ValueError(f"Unknown fabric '{kind}'. Use linen, canvas, boucle, knit, or velvet.")
+    return Material(
+        name=f"{kind}_{'_'.join(str(round(c * 100)) for c in color)}",
+        base_color=(1.0, 1.0, 1.0, 1.0),
+        roughness=0.72 if kind == "velvet" else 0.93,
+        procedural="fabric",
+        texture_size=512,
+        proc_params={"base": [float(c) for c in color], "kind": kind, "seed": seed},
+        uv_tiling=tiling,
+    )
+
+
 def mat_wood(
     species: str = "ash",
     roughness: float | None = None,
@@ -77,14 +125,7 @@ def mat_wood(
     tiling: tuple[float, float] = (2.0, 2.0),
     seed: int = 11,
 ) -> Material:
-    palettes = {
-        "ash": ([0.72, 0.56, 0.36], [0.46, 0.31, 0.17], 0.54),
-        "oak": ([0.62, 0.43, 0.25], [0.35, 0.21, 0.11], 0.58),
-        "walnut": ([0.40, 0.26, 0.16], [0.20, 0.12, 0.07], 0.48),
-        "pine": ([0.78, 0.62, 0.40], [0.56, 0.40, 0.22], 0.62),
-        "dark_timber": ([0.29, 0.20, 0.13], [0.14, 0.09, 0.06], 0.72),
-    }
-    light, dark, def_r = palettes.get(species, palettes["ash"])
+    light, dark, def_r = WOODS.get(species, WOODS["ash"])
     r = def_r if roughness is None else float(roughness)
     return Material(
         name=f"wood_{species}",
@@ -92,6 +133,7 @@ def mat_wood(
         metallic=0.0,
         roughness=r,
         procedural="wood",
+        texture_size=768,
         proc_params={"light": light, "dark": dark, "rings": rings, "roughness": r, "seed": seed},
         uv_tiling=tiling,
     )
@@ -148,6 +190,7 @@ def mat_metal(
         metallic=met,
         roughness=r,
         procedural="brushed_metal",
+        texture_size=768,
         proc_params={"base": base, "metallic": met, "roughness": r, "seed": seed},
         uv_tiling=tiling,
     )
@@ -166,7 +209,10 @@ def mat_carbon_fiber(
         base_color=(1.0, 1.0, 1.0, 1.0),
         metallic=0.18,
         roughness=roughness,
+        clearcoat=1.0,
+        clearcoat_roughness=0.03,
         procedural="carbon_fiber",
+        texture_size=768,
         proc_params={"dark": list(dark), "light": list(light), "cells": cells, "roughness": roughness},
         uv_tiling=tiling,
     )
@@ -199,6 +245,7 @@ def mat_leather(
         metallic=0.0,
         roughness=roughness,
         procedural="leather",
+        texture_size=768,
         proc_params={"base": base, "seam": seam, "wrap_seams": wrap_seams, "roughness": roughness, "seed": seed},
         uv_tiling=tiling,
     )
@@ -291,8 +338,11 @@ def mat_paint(
     roughness: float = 0.22,
     metallic: float = 0.12,
 ) -> Material:
-    """Glossy sport/automotive clearcoat paint."""
-    return mat_solid(name=name, color=color, metallic=metallic, roughness=roughness)
+    """Automotive paint: a satin colour coat under a clear lacquer."""
+    mat = mat_solid(name=name, color=color, metallic=metallic, roughness=max(float(roughness), 0.3))
+    mat.clearcoat = 1.0
+    mat.clearcoat_roughness = min(float(roughness) * 0.2, 0.3)
+    return mat
 
 
 def mat_rubber(color: tuple[float, float, float] = (0.10, 0.10, 0.11)) -> Material:
@@ -304,8 +354,25 @@ def mat_string(color: tuple[float, float, float] = (0.88, 0.90, 0.38)) -> Materi
     return mat_solid(name="string", color=color, metallic=0.04, roughness=0.32)
 
 
-def mat_glass(color: tuple[float, float, float] = (0.78, 0.89, 0.95), alpha: float = 0.42) -> Material:
-    return mat_solid(name="glass", color=color, metallic=0.05, roughness=0.06, alpha=alpha, double_sided=True)
+def mat_glass(
+    color: tuple[float, float, float] = (0.94, 0.975, 0.97),
+    alpha: float = 0.42,
+    roughness: float = 0.02,
+    ior: float = 1.5,
+) -> Material:
+    """Refractive glass. `alpha` only affects the raster preview; `photo` renders refract through closed solids."""
+    mat = mat_solid(name="glass", color=color, metallic=0.0, roughness=roughness, alpha=alpha, double_sided=True)
+    mat.transmission = 1.0
+    mat.ior = float(ior)
+    return mat
+
+
+def mat_ceramic(color: tuple[float, float, float] = (0.86, 0.85, 0.82), roughness: float = 0.45, name: str = "ceramic") -> Material:
+    """Glazed ceramic or gloss plastic: matte body under a sharp glaze."""
+    mat = mat_solid(name=name, color=color, roughness=roughness)
+    mat.clearcoat = 1.0
+    mat.clearcoat_roughness = 0.04
+    return mat
 
 
 def mat_emissive(

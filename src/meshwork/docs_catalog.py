@@ -3,23 +3,17 @@
 from __future__ import annotations
 
 DOCS_TOPICS: dict[str, str] = {
-    "overview": """MESHWORK v0.2.1 — SELF-CONTAINED MASTERCRAFT WORKFLOW (Right-handed Y-up, meters, Y=0 ground)
-ZERO SOURCE-READING CONTRACT: Never read `src/meshwork/` source files; every exact signature is here (`meshwork docs all`).
-Import everything from top-level: `from meshwork import *`
-Script contract: define `def build() -> Scene:` returning `scene`.
-Mindset: AUTONOMOUS MAXIMUM CRAFTSMANSHIP! Even from a 5-word prompt, derive real-world dimensions, 4 layers of engineering & storytelling detail, and verify at multiple scales:
-  0. RESEARCH FIRST: identify the exact subject (make/model/standard), look it up (web/image search, spec sheets, regulations) and write a spec docstring: real dimensions, part list, materials, signature details. No web access? State your assumptions. Never model from a guess.
-  1. Decompose into 4 detail layers (Macro Silhouette & Real Scale -> Structural Systems -> Hero Micro-Details -> PBR Materials, TextureCanvas & Lighting).
-  2. Assemble via Sockets (`scene.attach`, `scene.seat_on`) and hardware-instance repeated assets (`scene.add_instances` + `mat4_trs` + optional `colors`).
-  3. Always keep 100% watertight geometry (`decal_plate` for signs/screens/logos; `plane(..., thickness>0)` for slabs; `audit()` must report `mesh_health(open=0, nm=0, inv=0, zero_area=0)`).
-  4. Verify visually at multiple scales (`3x2`, `minimap`, `catalog`, `isolate`, roof/wall cutaway `hide=[...]`, interior/human-eye `render_tour`) across 2-3 polish passes, then `scene.export("out.glb")` + `write_html_viewer` + `inspect_mesh_file("out.glb")`.
+    "overview": """MESHWORK: right-handed, Y-up, metres, ground at Y=0.
+Start: `meshwork forge <dir>` and do the one NEXT step it prints until SHIPPED.
+Files: brief.json (subject, sources, size, parts), model.py (`def build() -> Scene`), review.json (your findings).
+Import everything with `from meshwork import *`. Do not read engine source.
 Topics: craft, primitives, curves, modifiers, materials, kits, sockets, terrain, control, examples""",
-    "craft": """DEFAULT MASTERCRAFT QUALITY STANDARD (NON-NEGOTIABLE)
-Never stop at bare boxes or toy placeholders! First RESEARCH the real subject (exact model/standard, real dimensions, parts, materials, signature details, reference views) and record it in a spec docstring; after building, compare renders against that spec. Even if the prompt is brief, autonomously build ALL 4 layers:
-  L1 Macro Silhouette & Exact Real-World Proportions (regulation sports courts/tables, realistic architecture heights 6-14m, beveled/swept/lofted forms)
-  L2 Secondary Structural Engineering (steel trusses, structural columns, skylights/clerestory windows, acoustic baffles, stepped bleachers & stair aisles, guardrails, lighting rigs, CSG-recessed doorways & alcoves)
-  L3 Tertiary Hero Micro-Details & Storytelling Props (instanced seating mosaics, competition equipment, nets/clamps, scoreboards, umpire chairs, court surround barriers, benches, racks, exit signs, wall clocks, bolts/trim)
-  L4 Rich PBR, TextureCanvas & Lighting (crisp signage/court markings/scoreboards on watertight `decal_plate` solids, seamless procedural normal/roughness maps, emissive interior light fixtures, `studio`/`daylight`/`golden_hour`/`night_stadium` lighting with HDR Bloom!).""",
+    "craft": """CRAFT SCORE (`meshwork critique model.py`, 80 to pass)
+RAW_BOX: a plain cube. Add bevel= or shape it.          FACETED: raise segments/samples.
+DETAIL: 4+ medium forms (7-35% of size) and 12+ small.  MATERIALS: at least three finishes.
+TEXTURE_SCALE: set tiling= so the pattern fits the part.
+Waive a deliberate case in brief.json: "waive": {"RAW_BOX:brick_*": "real bricks are plain boxes"}
+Game assets: set "triangle_budget" in brief.json; forge enforces it and exports two LODs.""",
     "primitives": """PRIMITIVES, WATERTIGHT DECAL PLATES & 2D PROFILES (All return MeshData)
 Primitives:
   box(width=1.0, height=1.0, depth=1.0, bevel=0.0, bevel_segs=2, center=True)
@@ -47,7 +41,7 @@ Curve3D (Parallel-Transport frames -> zero twists):
 Generators:
   extrude(profile, height=1.0, bevel=0.0, bevel_segs=2, twist_deg=0.0, scale_top=1.0, steps=1, center_y=False)
   revolve(profile_rz, segments=48, angle_deg=360.0, cap_ends=True)  # list of (radius, y) pairs
-  sweep(profile, curve, scale_fn=None, twist_deg=0.0, twist_fn=None, samples=None, cap=True)
+  sweep(profile, curve, up=None, scale_fn=None, twist_deg=0.0, twist_fn=None, samples=None, cap=True)  # up=(0,1,0): profile x runs sideways, y points up
   loft(sections, closed_loop=False, cap=True, resample_count=None)  # [(Profile2D, y_or_CurveFrame), ...]
   loft_along_curve(curve, profile_stops, samples=32, cap=True, resample_count=24)  # [(t, Profile2D), ...]
   tube_along_curve(curve, radius=0.02, radius_end=None, segments=16, cap=True)
@@ -68,13 +62,15 @@ Preset Procedural Materials (1st arg is PRESET NAME string, NOT RGB!):
   mat_wood(species="ash"|"oak"|"walnut"|"pine"|"dark_timber", roughness=None, rings=11.0, tiling=(2,2))
   mat_stone(kind="granite"|"cobble"|"brick"|"slate_roof"|"terracotta_roof"|"plaster"|"rock", tiling=(2,2))
   mat_leather(color="brown"|"tan"|"black"|"white"|"navy"|(r,g,b), wrap_seams=True, roughness=0.58)
+  mat_fabric(kind="linen"|"canvas"|"boucle"|"knit"|"velvet", color=(r,g,b), tiling=(4,4))  # real weave for sofas, curtains, rugs
+  mat_planks(species="oak"|"walnut"|"ash"|"pine", board_width=0.16)  # floorboards at real size, along Z
   mat_foliage(kind="pine"|"oak"|"autumn") | mat_forged_steel(...) | mat_carbon_fiber(...) | mat_bark() | mat_terrain_biome()
 Custom Named Color Materials (1st arg `name`, 2nd arg `color=(r,g,b)` in 0..1):
   mat_solid(name="solid", color=(r,g,b), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(0,0,0), double_sided=False)
   mat_paint(name="paint", color=(r,g,b), roughness=0.22, metallic=0.12)
   mat_emissive(name="emissive", color=(r,g,b), strength=1.0)
 Direct-Color Materials (1st arg `color=(r,g,b)` in 0..1):
-  mat_rubber(color=(0.1,0.1,0.11)) | mat_glass(color=(0.78,0.89,0.95), alpha=0.42) | mat_water(color=(0.11,0.36,0.48), alpha=0.78) | mat_string(color=(0.88,0.9,0.38))
+  mat_rubber(color=(0.1,0.1,0.11)) | mat_glass(color=(0.94,0.975,0.97), alpha=0.42, ior=1.5) | mat_water(color=(0.11,0.36,0.48), alpha=0.78) | mat_string(color=(0.88,0.9,0.38))
 Custom 2D PBR TextureCanvas (NORMALIZED [0..1] UV coords: u=0 left..1 right, v=0 TOP..1 BOTTOM!):
   c = TextureCanvas(width=1024, height=512, bg=(0.1,0.2,0.4))
   c.rect(u0, v0, u1, v1, fill=..., outline=..., line_px=2) | .line(u0, v0, u1, v1, color, width_px=3) | .ellipse(...) | .arc(...)
@@ -88,15 +84,23 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
   net_panel(p00, p10, p11, p01, cols=12, rows=8, cord_radius=0.012, sag=0.0, skip_borders=())  # 3D tensioned nets (skip shared borders for manifoldness!)
   football_goal_assembly(width=7.32, height=2.44) -> (frame_mesh, net_mesh)
   stadium_seat_mesh(width=0.46, depth=0.44, height=0.56) -> MeshData  # Molded contoured seat facing +Z, resting at Y=0
-  procedural_pine_tree(height=6.8, crown_radius=1.85, seed=42) -> list[tuple[str, MeshData, Material]]
-  procedural_oak_tree(height=7.2, canopy_radius=2.9, seed=77) -> list[tuple[str, MeshData, Material]]""",
+  Soft goods (use these instead of boxes for anything upholstered):
+  cushion(width=0.70, height=0.16, depth=0.70, radius=0.045, crown=0.03, piping=0.004)  # seat or back; top faces +Y
+  pillow(width=0.48, height=0.48, thickness=0.17, seed=0)  # upright, faces +Z, centred
+  curtain(width=0.6, height=2.4, folds=7, depth=0.09, flare=1.15)  # hangs from Y=0 down, faces +Z
+  drape(path, width=0.8, folds=4, fringe=0.05)  # throw blanket; path = points along the surface, e.g. over a sofa arm
+  procedural_pine_tree(height=6.8, crown_radius=1.85, seed=42, detail=1.0)
+  procedural_oak_tree(height=7.2, canopy_radius=2.9, seed=77, detail=1.0, season="summer"|"autumn"|"blossom")
+  procedural_bush(radius=0.6, seed=5, season="summer", detail=1.0) | grass_tuft(radius=0.16, height=0.32, blades=40, seed=9)
+  procedural_rock(size=1.0, seed=3, material=None)
+  Each returns [(name, MeshData, Material), ...]: loop over it with scene.add, or pass it to add_instances / scatter_on_terrain. Lower detail for forests.""",
     "sockets": """SCENE, SOCKETS, MATING & HARDWARE INSTANCING
   scene.add(name, mesh, material=None, pos=(0,0,0), rot=(0,0,0), scale=1.0, parent=None, tags=(), allow_overlap_with=())
   scene.attach(child, child_socket, target, target_socket, offset=(0,0,0), twist_deg=0.0, embed=0.0, allow_overlap=True)
   scene.seat_on(part, target=None, x=None, z=None, sink=0.0, align_normal=0.0)
   scene.align(part, target, axis="y", mode="center"|"flush_min"|"flush_max"|"above"|"below", gap=0.0)
   scene.allow_overlap(part_a, part_b) | scene.mirror_part(...) | scene.radial_array(...) | scene.curve_array(...) | scene.ground_all(0.0)
-  Hardware Instancing (renders 20,000+ colored instances in <3ms; build transforms with `mat4_trs(pos, rot, scale)`!):
+  Hardware instancing with per-instance colors. Build transforms with `mat4_trs(pos, rot, scale)`:
   `scene.add_instances("seats", [("seat", seat_m, mat_solid("seat",(1,1,1),roughness=0.32))], [mat4_trs((x,y,z),(0,yaw,0),1.0), ...], colors=[(r,g,b,1.0), ...])`""",
     "terrain": """TERRAIN, EROSION, RIVERS, ROADS & SCATTER
   t = TerrainField(size_x=64, size_z=64, resolution=128, height_scale=8.0, ridge_weight=0.45, valley_bowl=0.4, seed=42)
@@ -110,7 +114,7 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
    `scene.raycast(origin=(x,y,z), direction=(dx,dy,dz), ignore=[...])`
    `scene.inspect_instances("group_name")` | `scene.inspect_region(center=(x,y,z), radius=8.0)`
    `scene.query("part")` | `scene.measure("a.top", "b.bottom")`
-2. HD Visual Inspection Modes (lighting = "studio" | "daylight" | "golden_hour" | "night_stadium"):
+2. HD Visual Inspection Modes (lighting: studio studio_dark studio_white daylight overcast golden_hour evening night_stadium; scene.photo(path, view=, focus=) for the path-traced final):
    `scene.render("sheet.png", mode="pbr", layout="3x2", lighting="studio")`
    `scene.render("catalog.png", mode="catalog")`                     # HD isolated QA board of EVERY instanced asset!
    `scene.render("item.png", mode="isolate", focus="group_or_part*")`# HD 2x2 turntable of 1 isolated asset!

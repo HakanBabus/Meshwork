@@ -23,6 +23,9 @@ class LazyModule:
         return getattr(module, attr)
 
 
+shapely = LazyModule("shapely")
+
+
 def _order(columns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Sort integer rows. Returns the order and a mask that marks the first row of each distinct group."""
     order = np.lexsort(columns.T[::-1])
@@ -91,16 +94,30 @@ def is_closed(faces: np.ndarray) -> bool:
 
 
 def inside(points: np.ndarray, vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
-    """Which points lie inside a closed mesh, by winding number."""
+    """Which points lie inside a closed mesh: count the surfaces straight above each point, signed by their direction."""
     out = np.zeros(len(points), dtype=bool)
+    if not len(points) or not len(faces):
+        return out
+    size = np.ptp(vertices, axis=0).max() or 1.0
+    p = np.asarray(points, dtype=np.float64) + size * np.array([1.37e-7, 0.0, 2.11e-7])  # never exactly on an edge
     tri = vertices[faces]
-    for i, p in enumerate(points):
-        a, b, c = tri[:, 0] - p, tri[:, 1] - p, tri[:, 2] - p
-        la, lb, lc = (np.linalg.norm(x, axis=1) for x in (a, b, c))
-        num = np.einsum("ij,ij->i", a, np.cross(b, c))
-        den = la * lb * lc + np.einsum("ij,ij->i", a, b) * lc + np.einsum("ij,ij->i", b, c) * la + np.einsum("ij,ij->i", c, a) * lb
-        out[i] = abs(float(np.arctan2(num, den).sum())) > np.pi  # half of a full turn (2 pi)
-    return out
+    a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
+    area = (b[:, 2] - a[:, 2]) * (c[:, 0] - a[:, 0]) - (b[:, 0] - a[:, 0]) * (c[:, 2] - a[:, 2])
+    lo, hi = tri.min(axis=1), tri.max(axis=1)
+    keep = np.nonzero((area != 0.0) & np.all(lo[:, ::2] <= p[:, ::2].max(axis=0), axis=1) & np.all(hi[:, ::2] >= p[:, ::2].min(axis=0), axis=1))[0]
+    if not len(keep):
+        return out
+    tree = shapely.STRtree(shapely.box(lo[keep, 0], lo[keep, 2], hi[keep, 0], hi[keep, 2]))
+    i, k = tree.query(shapely.points(p[:, 0], p[:, 2]))
+    k = keep[k]
+    q, a, b, c, area = p[i], a[k], b[k], c[k], area[k]
+
+    def side(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        return ((u[:, 2] - q[:, 2]) * (v[:, 0] - q[:, 0]) - (u[:, 0] - q[:, 0]) * (v[:, 2] - q[:, 2])) / area
+
+    wa, wb, wc = side(b, c), side(c, a), side(a, b)
+    above = (wa >= 0) & (wb >= 0) & (wc >= 0) & (wa * a[:, 1] + wb * b[:, 1] + wc * c[:, 1] > q[:, 1])
+    return np.abs(np.bincount(i[above], np.sign(area[above]), len(p))) > 0.5
 
 
 def nearest(points: np.ndarray, targets: np.ndarray, skip_self: bool = False) -> np.ndarray:

@@ -29,7 +29,7 @@ Add this entry to your MCP config (`mcp_config.json` / `.mcp.json`), replacing `
 | Tool | Role |
 | :--- | :--- |
 | `forge` | Start here for a finished model. Checks one build folder and returns the single next step, until it ships. |
-| `scene_run` | Run a `replace` or incremental `patch` script with scene rollback on errors and a compact audit. Pass `strict: true` to also reject audit warnings before committing the scene. |
+| `scene_run` | Run a `replace` or incremental `patch` script with scene rollback on errors and a compact audit. Prints come back in the result. Pass `strict: true` to also reject audit warnings before committing the scene. |
 | `scene_inspect` | Dense spatial telemetry (`summary`, `audit`, `contacts`, `part`, `instances`, `region`, `raycast`, `sockets`, `measure`) |
 | `scene_render` | Sub-second GPU PBR / `part_id` / `wireframe` / `xray` / `closeup` / `isolate` / `catalog` / `slice` / `minimap` / `hero` / `camera` / `tour` / `photo` (path traced) PNG sheets |
 | `scene_edit` | Surgical 15-token tweaks (`move`, `rotate`, `attach`, `seat_on`, `material`, `delete`, `ground_all`, `undo`, `redo`) |

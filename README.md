@@ -23,7 +23,7 @@ Game props, products, rooms, and whole worlds, written as Python and checked bef
 
 > Read `skills/meshwork/SKILL.md`, then build a **cozy modern living room** in `output/living_room`.
 
-That was the whole request. Claude Sonnet 5.6 took 12 minutes and three review rounds. It chose the furniture, the fireplace, and the light itself, and nobody edited its [model.py](examples/living_room/model.py) afterwards. <sub>The picture was rendered later from the same script, after we improved the floorboard material.</sub>
+That was the whole request. Claude Sonnet 5.6 took 12 minutes and three review rounds. It chose the furniture, the fireplace, and the light itself, and its [model.py](examples/living_room/model.py) is as it wrote it, except that we later lowered three blanket rolls by 1 cm when a stricter audit found them hovering over their basket. <sub>The picture was rendered later from the same script, after we improved the floorboard material.</sub>
 
 ## Agents stop too early. Meshwork doesn't let them.
 
@@ -49,11 +49,11 @@ flowchart LR
 | **Brief** | it has named the exact subject, its sources, and its real size |
 | **Build** | the script runs; a wrong call gets the right signature back |
 | **Spec** | measured size, parts, and triangle budget match the brief |
-| **Mesh** | geometry is closed, clean, and nothing floats |
+| **Mesh** | geometry is closed and clean, and every part and instance really touches what holds it up |
 | **Craft** | it scores 80/100 on edges, facets, detail, finishes, texture scale, and flickering coplanar faces |
 | **Look** | it has reviewed the renders, named the weakest part, and changed it; two rounds at least |
 
-Then you get `model.glb`, two LODs for game assets, a browser viewer, and a finished hero image.
+Then you get `model.glb`, two LODs for game assets, a browser viewer, and a finished hero image. Parts are joined by material on the way out, so the gramophone below ships as 24 draw calls instead of 130.
 
 <table>
 <tr>
@@ -104,12 +104,16 @@ For MCP clients, add the server. Its `forge` tool runs the same gates. Details a
 
 ## Easy on tokens
 
-- The skill is about 1,400 tokens. API topics load only when needed.
+- The skill is about 1,700 tokens. API topics load only when needed.
 - A forge run prints nine lines at most.
 - Each review round is one image: the whole model twice, plus close-ups that move on to new parts every round.
 - Rendering is cached, so an unchanged model is never drawn twice.
 
 ## Gallery
+
+<img src="docs/assets/gramophone.jpg" alt="Antique gramophone with a petalled brass horn, an oak cabinet, and a shellac record" width="100%"/>
+
+<a href="examples/gramophone/model.py">Gramophone</a> · 97,480 triangles, two LODs, 24 draw calls. The turntable, crank, tone arm, and brake are separate, so a game can move them.
 
 <img src="docs/assets/shrine.jpg" alt="Red torii gate and a small shrine under a cherry tree, on a floating island at sunset" width="100%"/>
 

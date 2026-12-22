@@ -238,7 +238,7 @@ def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> st
     return kind
 
 
-def _api_hint(exc: Exception) -> list[str]:
+def _api_hint(exc: BaseException) -> list[str]:
     """For a wrong name or argument, return the real one, so nobody has to open the docs for it."""
     import meshwork
 
@@ -262,6 +262,18 @@ def _api_hint(exc: Exception) -> list[str]:
         if callable(fn):
             return [f"signature: {name}{inspect.signature(fn)}".replace("'", "")]
     return []
+
+
+def explain(exc: BaseException, source: str | Path | None = None, code: str = "") -> list[str]:
+    """An error as short lines: where in the script, what, and the right name or signature when there is one."""
+    lines = []
+    frames = [f for f in traceback.extract_tb(exc.__traceback__) if source is not None and f.filename == str(source)]
+    if frames:
+        number = frames[-1].lineno or 0
+        text = frames[-1].line or (code.splitlines()[number - 1].strip() if 0 < number <= len(code.splitlines()) else "")
+        lines.append(f"{Path(str(source)).name}:{number}: {text}")
+    message = str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
+    return [*lines, f"{type(exc).__name__}: {message}", *_api_hint(exc)]
 
 
 def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
@@ -299,9 +311,8 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
         if not scene.total_triangles():
             raise ValueError("build() returned an empty scene")
     except Exception as exc:
-        frames = [f for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name == model_p.name]
-        where = f"model.py:{frames[-1].lineno}: {frames[-1].line}" if frames else "model.py"
-        return stop("build", [where, f"{type(exc).__name__}: {exc}", *_api_hint(exc)], "fix model.py.")
+        lines = explain(exc, model_p.resolve())
+        return stop("build", lines if len(lines) > 1 else ["model.py", *lines], "fix model.py.")
     passed.append(f"build {time.perf_counter() - t0:.1f}s")
 
     if problems := _check_spec(scene, brief):
@@ -374,23 +385,24 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
 
     if ship:
         from .io.exporter import simplify_scene
+        from .io.formats import draw_calls
         from .io.viewer import write_html_viewer
         from .render.context import supports_path_tracing
 
-        glb = scene.export(root / "model.glb")
+        glb = scene.export(root / "model.glb", merge=True)
         write_html_viewer(glb, title=brief["subject"])
         lods = ""
         if brief.get("triangle_budget"):  # a budget marks a game asset
             for level, ratio, texture_limit in ((1, 0.5, 1024), (2, 0.2, 512)):
                 slim = simplify_scene(scene, ratio)
-                slim.export(root / f"model_lod{level}.glb", texture_limit)
+                slim.export(root / f"model_lod{level}.glb", texture_limit, merge=True)
                 lods += f" | model_lod{level}.glb {slim.total_triangles():,}"
         hero = root / "hero.png"
         if supports_path_tracing():
             scene.photo(hero, lighting=brief["lighting"], **(_camera(scene, brief, "HERO", None, 1.6)))
         else:
             scene.render(hero, mode="hero", lighting=brief["lighting"])
-        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles{lods}" + (
+        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles, {draw_calls(glb)} draw calls{lods}\nNEXT: show the user hero.png and say in a few plain lines what you made. Keep these logs out of the chat." + (
             f"\nNOTE: the brief changed after the first look. It was {json.dumps(first)}. Tell the user why." if first != pledge else ""
         )
     return 0, f"{' > '.join(passed)} > READY"

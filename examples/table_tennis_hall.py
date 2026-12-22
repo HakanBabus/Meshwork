@@ -1320,7 +1320,7 @@ def build() -> Scene:
     ])
     scene.add("east_entrance_canopy", canopy_frame, mat_steel_dark, parent="wall_east_shell", allow_overlap_with=("wall_east_shell", "facade_cladding_nwe"))
     scene.add("east_canopy_glass", box(1.96, 0.03, 4.54), mat_glass_skylight, pos=(cx_can, 3.22, -0.80), parent="east_entrance_canopy", allow_overlap_with=("east_entrance_canopy",))
-    scene.add("east_canopy_soffit_led", box(0.12, 0.03, 3.80), mat_led_warm, pos=(cx_can - 0.15, 2.91, -0.80), parent="east_entrance_canopy")
+    scene.add("east_canopy_soffit_led", box(0.12, 0.03, 3.80), mat_led_warm, pos=(cx_can - 0.15, 2.996, -0.80), parent="east_entrance_canopy")
     scene.add("east_canopy_sign", decal_plate(4.56, 0.34, thickness=0.006, facing="+x"), mat_ext_canopy_sign, pos=(HALF_W + WALL_T + 2.226, 3.08, -0.80), parent="east_entrance_canopy")
 
     # 6. Hardware-Instanced Warm Oak Vertical Acoustic Wall Slats (Y = 2.86 .. 5.36m)
@@ -1329,19 +1329,19 @@ def build() -> Scene:
     for sx in np.arange(-14.4, 14.5, 0.28):
         if any(abs(sx - cx) < 0.26 for cx in (-12.5, -7.5, -2.5, 2.5, 7.5, 12.5)):
             continue
-        slat_xforms.append(mat4_trs((float(sx), 2.86, -(HALF_D - 0.07)), (0, 0, 0), 1.0))
+        slat_xforms.append(mat4_trs((float(sx), 2.849, -(HALF_D - 0.07)), (0, 0, 0), 1.0))
     for sz in np.arange(-10.4, 10.5, 0.28):
         if -4.5 < sz < 4.5 or any(abs(sz - cz) < 0.26 for cz in (-5.0, 0.0, 5.0)):
             continue
-        slat_xforms.append(mat4_trs((-(HALF_W - 0.07), 2.86, float(sz)), (0, 0, 0), 1.0))
+        slat_xforms.append(mat4_trs((-(HALF_W - 0.07), 2.849, float(sz)), (0, 0, 0), 1.0))
     for sz in np.arange(-10.4, 10.5, 0.28):
         if any(abs(sz - cz) < 0.26 for cz in (-5.0, 0.0, 5.0)):
             continue
-        slat_xforms.append(mat4_trs((+(HALF_W - 0.07), 2.86, float(sz)), (0, 0, 0), 1.0))
+        slat_xforms.append(mat4_trs((+(HALF_W - 0.07), 2.849, float(sz)), (0, 0, 0), 1.0))
     scene.add_instances("acoustic_oak_slats", [("slat", slat_mesh, mat_oak_slat)], slat_xforms)
 
     south_slat_xforms = [
-        mat4_trs((float(sx), 2.86, +(HALF_D - 0.07)), (0, 0, 0), 1.0)
+        mat4_trs((float(sx), 2.849, +(HALF_D - 0.07)), (0, 0, 0), 1.0)
         for sx in np.arange(-14.4, 14.5, 0.28)
         if not (-3.4 < sx < 3.4 or any(abs(sx - cx) < 0.26 for cx in (-12.5, -7.5, -2.5, 2.5, 7.5, 12.5)))
     ]
@@ -1914,12 +1914,13 @@ def build() -> Scene:
     for px, yr, ttl, acc, pkey in pennant_specs:
         pmat = make_pennant_mat(yr, ttl, acc, pkey)
         rod = cylinder(0.018, 1.24, segments=12).rotate(0.0, 0.0, 90.0).translate(px, 7.12, -(HALF_D - 0.12))
-        scene.add(f"{pkey}_rod", rod, mat_brass, parent="wall_north_acoustic", allow_overlap_with=("wall_north_acoustic",))
+        brackets = [cylinder(0.010, 0.09, segments=10).rotate(90.0, 0.0, 0.0).translate(px + bx, 7.12, -(HALF_D - 0.075)) for bx in (-0.57, 0.57)]
+        scene.add(f"{pkey}_rod", MeshData.combine([rod, *brackets]), mat_brass, parent="wall_north_acoustic", allow_overlap_with=("wall_north_acoustic",))
         scene.add(
             f"{pkey}_banner",
             decal_plate(1.08, 1.76, thickness=0.006, facing="+z"),
             pmat,
-            pos=(px, 6.20, -(HALF_D - 0.11)),
+            pos=(px, 6.23, -(HALF_D - 0.11)),
             parent=f"{pkey}_rod",
             allow_overlap_with=(f"{pkey}_rod", "wall_north_acoustic"),
         )

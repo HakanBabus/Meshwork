@@ -10,6 +10,13 @@ from ..core.mesh import MeshData, make_socket
 from ..core.profiles import Profile2D
 
 
+def _positive(shape: str, **sizes: float) -> None:
+    """Refuse sizes that would make an inverted, flat, or empty mesh."""
+    for name, value in sizes.items():
+        if not (math.isfinite(value) and value > 0.0):
+            raise ValueError(f"{shape}: {name} must be a positive number, got {value}. To mirror a part use mesh.mirror(axis).")
+
+
 def _cap_ring_grid(
     rings_xy: list[np.ndarray],
     ys: list[float],
@@ -17,8 +24,13 @@ def _cap_ring_grid(
     close_top: bool = True,
     crease_angle: float = 38.0,
     uv_mode: str = "box",
+    tips: tuple[float, float] | None = None,
 ) -> MeshData:
-    """Stitch concentric 2D rings stacked at heights `ys` into a clean watertight MeshData."""
+    """Stitch concentric 2D rings stacked at heights `ys` into a clean watertight MeshData.
+
+    `tips` are the heights of the two closing points, when they are not level with the end rings.
+    """
+    tips = tips or (ys[0], ys[-1])
     n_rings = len(rings_xy)
     m = len(rings_xy[0])
     verts = []
@@ -39,7 +51,7 @@ def _cap_ring_grid(
     if close_bottom:
         c_idx = len(verts_arr)
         cx, cz = rings_xy[0].mean(axis=0)
-        verts_arr = np.vstack([verts_arr, [[cx, ys[0], cz]]])
+        verts_arr = np.vstack([verts_arr, [[cx, tips[0], cz]]])
         for j in range(m):
             jn = (j + 1) % m
             faces.append([c_idx, j, jn])
@@ -48,7 +60,7 @@ def _cap_ring_grid(
         c_idx = len(verts_arr)
         cx, cz = rings_xy[-1].mean(axis=0)
         top_base = (n_rings - 1) * m
-        verts_arr = np.vstack([verts_arr, [[cx, ys[-1], cz]]])
+        verts_arr = np.vstack([verts_arr, [[cx, tips[1], cz]]])
         for j in range(m):
             jn = (j + 1) % m
             faces.append([c_idx, top_base + jn, top_base + j])
@@ -72,6 +84,7 @@ def box(
 ) -> MeshData:
     """Box primitive along (X=width, Y=height, Z=depth) with clean zero-degenerate 3D edge bevels."""
     w, h, d = float(width), float(height), float(depth)
+    _positive("box", width=w, height=h, depth=d)
     if bevel <= 1e-7:
         corners = np.array([[x, y, z] for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]) * [w, h, d]
         quads = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
@@ -186,6 +199,7 @@ def cylinder(
     rb = float(radius)
     rt = rb if radius_top is None else float(radius_top)
     h = float(height)
+    _positive("cylinder", height=h, **({"radius": rb} if rb != 0.0 or rt == 0.0 else {}), **({"radius_top": rt} if rt != 0.0 else {}))
     segs = max(int(segments), 6)
     ang = np.linspace(0.0, 2.0 * math.pi, segs, endpoint=False)
     unit = np.column_stack([np.cos(ang), np.sin(ang)])
@@ -196,26 +210,21 @@ def cylinder(
     rings_xy: list[np.ndarray] = []
     ys: list[float] = []
 
-    if bevel <= 1e-7:
-        rings_xy = [unit * max(rb, 1e-5), unit * max(rt, 1e-5)]
-        ys = [y0, y1]
-    else:
-        b = min(float(bevel), h * 0.45, max(rb, rt) * 0.45)
-        bs = max(int(bevel_segs), 1)
-        # Bottom bevel
+    # Each end has its own rounding, so a narrow tip is never rounded by more than its own radius.
+    bs = max(int(bevel_segs), 1) if bevel > 1e-7 else 0
+    for r, y, up in ((rb, y0, 1.0), (rt, y1, -1.0)):
+        if r <= 1e-3 * max(rb, rt):
+            continue  # a point: the closing vertex alone makes the tip
+        b = min(float(bevel), h * 0.45, r * 0.45) if bs else 0.0
+        end = []
         for i in range(bs + 1):
-            a = -math.pi * 0.5 + (math.pi * 0.5) * (i / bs)
-            r_cur = max(rb - b * (1.0 - math.cos(a)), 1e-5)
-            rings_xy.append(unit * r_cur)
-            ys.append(y0 + b * (1.0 + math.sin(a)))
-        # Top bevel
-        for i in range(bs + 1):
-            a = (math.pi * 0.5) * (i / bs)
-            r_cur = max(rt - b * (1.0 - math.cos(a)), 1e-5)
-            rings_xy.append(unit * r_cur)
-            ys.append((y1 - b) + b * math.sin(a))
+            a = (math.pi * 0.5) * (i / bs) if bs else 0.0
+            end.append((r - b * (1.0 - math.cos(a)), y + up * b * (1.0 - math.sin(a))))
+        for radius_i, y_i in end[::-1] if up > 0 else end:
+            rings_xy.append(unit * radius_i)
+            ys.append(y_i)
 
-    mesh = _cap_ring_grid(rings_xy, ys, close_bottom=True, close_top=True, crease_angle=40.0, uv_mode="cylindrical")
+    mesh = _cap_ring_grid(rings_xy, ys, close_bottom=True, close_top=True, crease_angle=40.0, uv_mode="cylindrical", tips=(y0, y1))
     mesh.sockets["bottom"] = make_socket("bottom", [0.0, y0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0])
     mesh.sockets["top"] = make_socket("top", [0.0, y1, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
     return mesh
@@ -223,8 +232,8 @@ def cylinder(
 
 def cone(radius: float = 0.5, height: float = 1.0, segments: int = 32, center: bool = True) -> MeshData:
     """True 1-apex watertight cone along +Y (zero degenerate micro-cap triangles!)."""
-    r = max(float(radius), 1e-5)
-    h = float(height)
+    r, h = float(radius), float(height)
+    _positive("cone", radius=r, height=h)
     segs = max(int(segments), 6)
     y0 = -h * 0.5 if center else 0.0
     y1 = h * 0.5 if center else h
@@ -246,6 +255,7 @@ def cone(radius: float = 0.5, height: float = 1.0, segments: int = 32, center: b
 
 def sphere(radius: float = 0.5, subdivisions: int = 3) -> MeshData:
     """Smooth geodesic icosphere."""
+    _positive("sphere", radius=float(radius))
     g = (1.0 + math.sqrt(5.0)) / 2.0
     v = np.array([[-1, g, 0], [1, g, 0], [-1, -g, 0], [1, -g, 0], [0, -1, g], [0, 1, g], [0, -1, -g], [0, 1, -g], [g, 0, -1], [g, 0, 1], [-g, 0, -1], [-g, 0, 1]], dtype=np.float64)
     f = np.array([[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]])
@@ -264,6 +274,7 @@ def sphere(radius: float = 0.5, subdivisions: int = 3) -> MeshData:
 def capsule(radius: float = 0.25, height: float = 1.0, segments: int = 28, rings: int = 8, center: bool = True) -> MeshData:
     """Smooth capsule along Y where `height` is the TOTAL height including hemispherical ends."""
     r = float(radius)
+    _positive("capsule", radius=r, height=float(height))
     total_h = max(float(height), 2.0 * r + 1e-5)
     cyl_h = total_h - 2.0 * r
     y_bot = -total_h * 0.5 if center else 0.0
@@ -319,6 +330,7 @@ def torus(
 ) -> MeshData:
     """Smooth torus lying in the given plane (`xz`, `xy`, or `yz`)."""
     R, r = float(major_radius), float(minor_radius)
+    _positive("torus", major_radius=R, minor_radius=r)
     nu, nv = max(int(major_segs), 12), max(int(minor_segs), 8)
     u = np.linspace(0.0, 2.0 * math.pi, nu, endpoint=False)
     v = np.linspace(0.0, 2.0 * math.pi, nv, endpoint=False)
@@ -361,6 +373,9 @@ def tube(
     """Hollow cylindrical tube/collar/ring along Y."""
     from .generators import extrude
 
+    _positive("tube", outer_radius=outer_radius, inner_radius=inner_radius, height=height)
+    if inner_radius >= outer_radius:
+        raise ValueError(f"tube: inner_radius ({inner_radius}) must be smaller than outer_radius ({outer_radius}).")
     prof = Profile2D.ring(outer_radius, inner_radius, segments=segments)
     return extrude(prof, height=height, bevel=bevel, center_y=center).with_uv("cylindrical")
 
@@ -369,6 +384,7 @@ def prism(sides: int = 6, radius: float = 0.5, height: float = 1.0, bevel: float
     """Regular N-sided prism along Y."""
     from .generators import extrude
 
+    _positive("prism", radius=radius, height=height)
     prof = Profile2D.ngon(sides, radius)
     return extrude(prof, height=height, bevel=bevel, center_y=center)
 
@@ -381,6 +397,7 @@ def wedge(
     center: bool = True,
 ) -> MeshData:
     """Tapered symmetric wedge along Y (bottom width -> top_width ridge)."""
+    _positive("wedge", width=width, height=height, depth=depth)
     hw0 = width * 0.5
     hw1 = max(top_width * 0.5, 1e-4)
     hd = depth * 0.5
@@ -431,6 +448,7 @@ def plane(
 
     Set `thickness > 0` for a 100% watertight solid slab (0 open edges!).
     """
+    _positive("plane", width=width, depth=depth)
     if thickness > 1e-7:
         t = float(thickness)
         hw, hd = float(width) * 0.5, float(depth) * 0.5
@@ -477,6 +495,7 @@ def decal_plate(
     `facing`: `"+z"` (front), `"-z"` (back, e.g. laptop lid logo!), `"+y"` (top, e.g. trackpad/keyboard deck), `"+x"`, `"-x"`.
     """
     w, h, t = float(width), float(height), max(float(thickness), 1e-4)
+    _positive("decal_plate", width=w, height=h)
     f = facing.strip().lower()
     if f in ("+z", "z", "front"):
         m = box(w, h, t, bevel=0.0, center=True)

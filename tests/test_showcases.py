@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
         ("examples/arcade_cabinet/model.py", True, 25),
         ("examples/blossom_shrine/model.py", True, 30),
         ("examples/living_room/model.py", True, 100),
+        ("examples/gramophone/model.py", True, 120),
     ],
 )
 def test_showcase_audit_passes(script_rel: str, check_grounding: bool, min_parts: int):

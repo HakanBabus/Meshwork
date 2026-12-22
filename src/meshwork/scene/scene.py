@@ -162,6 +162,7 @@ class Scene:
         self.terrain: TerrainField | None = None
         self.terrain_part_name: str | None = None
         self.metadata: dict[str, Any] = {}
+        self.moving: dict[str, tuple[tuple[str, ...], str | tuple[float, float, float]]] = {}
 
     def _resolve_part(self, part_or_name: Part | str) -> Part:
         if isinstance(part_or_name, Part):
@@ -170,6 +171,13 @@ class Scene:
             avail = ", ".join(sorted(self.parts.keys()))
             raise KeyError(f"Unknown part '{part_or_name}'. Available parts: [{avail}]")
         return self.parts[part_or_name]
+
+    def _claim(self, name: str, replace: bool = False) -> str:
+        """A name can be used once, so that nothing disappears without a word."""
+        name = str(name)
+        if not replace and (name in self.parts or name in self.instances):
+            raise ValueError(f"'{name}' is already in the scene. Use another name, or pass replace=True to swap it.")
+        return name
 
     # --- Adding Geometry ---
     def add(
@@ -183,8 +191,10 @@ class Scene:
         parent: str | None = None,
         tags: Iterable[str] = (),
         allow_overlap_with: Iterable[str] = (),
+        replace: bool = False,
     ) -> Part:
-        """Add (or replace) a named Part in the scene."""
+        """Add a named Part. `replace=True` swaps an existing part of that name."""
+        self._claim(name, replace)
         mat = material if material is not None else mat_solid(f"mat_{name}")
         p = Part(
             name=str(name),
@@ -243,7 +253,9 @@ class Scene:
         transforms: Sequence[np.ndarray],
         colors: Sequence[Sequence[float]] | None = None,
         tags: Iterable[str] = ("instanced",),
+        replace: bool = False,
     ) -> InstanceGroup:
+        self._claim(group_name, replace)
         tpls = [
             p if isinstance(p, TemplatePiece) else TemplatePiece(suffix=str(p[0]), mesh=p[1].copy(), material=p[2])
             for p in pieces
@@ -483,7 +495,7 @@ class Scene:
             ang = 360.0 * (i / int(count))
             rot = mat4_translate(*c) @ mat4_rotate_axis_angle(ax_vec, ang) @ mat4_translate(*(-c))
             p = Part(
-                name=f"{prefix}_{i}",
+                name=self._claim(f"{prefix}_{i}"),
                 mesh=src.mesh.copy(),
                 material=src.material,
                 transform=rot @ src.transform,
@@ -510,7 +522,7 @@ class Scene:
         created: list[Part] = []
         for i, fr in enumerate(frames):
             p = Part(
-                name=f"{prefix}_{i}",
+                name=self._claim(f"{prefix}_{i}"),
                 mesh=template_mesh.copy(),
                 material=material,
                 allow_overlap_with=set(allow_overlap_with),
@@ -524,7 +536,7 @@ class Scene:
         return created
 
     def ground_all(self, y: float = 0.0) -> Scene:
-        """Shift the entire scene (parts + instances) vertically so its lowest vertex rests cleanly at `y`."""
+        """Shift the entire scene (parts, instances, and terrain heights) so its lowest vertex rests cleanly at `y`."""
         bmin, _ = self.bounds()
         dy = float(y) - float(bmin[1])
         if abs(dy) < 1e-9:
@@ -534,6 +546,11 @@ class Scene:
             p.transform = shift @ p.transform
         for grp in self.instances.values():
             grp.transforms = [shift @ t for t in grp.transforms]
+        if self.terrain is not None and self.terrain_part_name in self.parts:
+            self.terrain.heights = self.terrain.heights + dy  # seat_on and elevation_at read these
+            if self.terrain.water_level is not None:
+                self.terrain.water_level += dy
+        self.moving = {k: (pats, at if isinstance(at, str) else (at[0], at[1] + dy, at[2])) for k, (pats, at) in self.moving.items()}
         return self
 
     def allow_overlap(self, part_a: Part | str, part_b: Part | str) -> None:
@@ -541,6 +558,19 @@ class Scene:
         b = self._resolve_part(part_b)
         a.allow_overlap_with.add(b.name)
         b.allow_overlap_with.add(a.name)
+
+    def movable(self, name: str, patterns: Sequence[str] | str, pivot: str | Vec3Like) -> None:
+        """Keep parts together as their own node in the shipped GLB, so a game can turn or slide them.
+
+        `pivot` is the part they turn about (its centre is used) or a world position.
+        """
+        pats = (patterns,) if isinstance(patterns, str) else tuple(patterns)
+        if missing := [p for p in pats if not any(self.match_names(p))]:
+            raise KeyError(f"movable('{name}'): nothing is named {missing}. Add the parts first.")
+        self.moving[str(name)] = (pats, self._resolve_part(pivot).name if isinstance(pivot, str) else tuple(map(float, as_vec3(pivot))))
+
+    def pivot_point(self, pivot: str | Vec3Like) -> np.ndarray:
+        return self._resolve_part(pivot).center if isinstance(pivot, str) else as_vec3(pivot)
 
     # --- Scene Bounds & Token-Minimal Spatial Queries ---
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -624,21 +654,28 @@ class Scene:
             "tags": sorted(p.tags),
         }
 
-    def summary(self) -> str:
-        """Ultra-compact human & agent-scannable scene summary (~80-200 tokens)."""
+    def summary(self, limit: int = 20) -> str:
+        """Scene size on one line, then the `limit` heaviest parts in detail and the rest by name. `limit=0` gives the first line only."""
         bmin, bmax = self.bounds()
         sz = bmax - bmin
         lines = [
             f"SCENE '{self.name}' | parts={len(self.parts)} inst_groups={len(self.instances)} "
             f"tris={self.total_triangles():,} | dims={sz[0]:.3f}x{sz[1]:.3f}x{sz[2]:.3f}m (W×H×D) | min_y={bmin[1]:.4f}m"
         ]
+        if limit <= 0:
+            return lines[0]
+        shown = {p.name for p in sorted(self.parts.values(), key=lambda p: -p.mesh.triangle_count)[:limit]}
         for p in self.parts.values():
+            if p.name not in shown:
+                continue
             pb0, pb1 = p.world_bounds()
             ps = pb1 - pb0
             lines.append(
                 f"  - {p.name:<22} mat={p.material.name:<16} tris={p.mesh.triangle_count:>6} "
                 f"size=({ps[0]:.3f},{ps[1]:.3f},{ps[2]:.3f}) ctr=({(pb0[0]+pb1[0])*0.5:.3f},{(pb0[1]+pb1[1])*0.5:.3f},{(pb0[2]+pb1[2])*0.5:.3f})"
             )
+        if rest := [n for n in self.parts if n not in shown]:
+            lines.append(f"  + {len(rest)} smaller parts: {', '.join(rest)}")
         for g in self.instances.values():
             lines.append(
                 f"  * [INST] {g.name:<17} count={g.instance_count:<4} tris/inst={g.triangles_per_instance:<5} total_tris={g.total_triangles:,}"
@@ -660,8 +697,9 @@ class Scene:
         sub = Scene(f"isolate:{target if isinstance(target, str) else '+'.join(target)}")
         if isinstance(target, str) and target in self.instances:
             grp = self.instances[target]
-            for pc in grp.pieces:
-                sub.add(f"{grp.name}_{pc.suffix}", pc.mesh, material=pc.material)
+            for k, pc in enumerate(grp.pieces):
+                name = f"{grp.name}_{pc.suffix}"
+                sub.add(name if name not in sub.parts else f"{name}_{k}", pc.mesh, material=pc.material)
             if center_origin:
                 b0, b1 = sub.bounds()
                 c = (b0 + b1) * 0.5
@@ -685,8 +723,9 @@ class Scene:
         for iname in i_hits:
             grp = self.instances[iname]
             if not p_hits:
-                for pc in grp.pieces:
-                    sub.add(f"{grp.name}_{pc.suffix}", pc.mesh, material=pc.material)
+                for k, pc in enumerate(grp.pieces):
+                    name = f"{grp.name}_{pc.suffix}"
+                    sub.add(name if name not in sub.parts else f"{name}_{k}", pc.mesh, material=pc.material)
             else:
                 sub.instances[iname] = grp
         if not sub.parts and not sub.instances:
@@ -842,10 +881,10 @@ class Scene:
 
         return critique_scene(self, waive)
 
-    def export(self, path: str | Path, texture_limit: int | None = None) -> Path:
+    def export(self, path: str | Path, texture_limit: int | None = None, merge: bool = False) -> Path:
         from ..io.exporter import export_scene
 
-        return export_scene(self, path, texture_limit)
+        return export_scene(self, path, texture_limit, merge)
 
     def render(self, path: str | Path, **kwargs: Any) -> Path:
         from ..render.sheets import render_sheet

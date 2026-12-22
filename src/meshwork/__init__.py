@@ -151,9 +151,12 @@ def load_scene_script(script_path: str | Path) -> Scene:
         raise RuntimeError(f"Could not load module spec from {p}")
     mod = importlib.util.module_from_spec(spec)
     # Not exec_module: its bytecode cache misses an edit of equal length made within the same second.
-    exec(compile(p.read_bytes(), str(p), "exec"), mod.__dict__)
-    if hasattr(mod, "build") and callable(mod.build):
-        res = mod.build()
+    try:
+        exec(compile(p.read_bytes(), str(p), "exec"), mod.__dict__)
+        res = mod.build() if callable(getattr(mod, "build", None)) else None
+    except SystemExit as exc:
+        raise RuntimeError(f"{p.name} called sys.exit(). Return the Scene from build() instead.") from exc
+    if callable(getattr(mod, "build", None)):
         if not isinstance(res, Scene):
             raise TypeError(f"{p.name}: build() must return a Scene, got {type(res).__name__}")
         return res

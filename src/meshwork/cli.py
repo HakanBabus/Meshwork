@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import webbrowser
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from . import __version__, inspect_mesh_file, load_scene_script, render_camera_shot, repair_mesh_file
 from .docs_catalog import get_docs
-from .forge import run_forge
+from .forge import explain, run_forge
 from .io.viewer import write_html_viewer
 from .render import ENVIRONMENT_NAMES
 from .render.pathtracer import VIEWS
@@ -61,11 +62,11 @@ def cmd_build(args: argparse.Namespace) -> int:
         if args.strict and not rep.passed:
             return 2
     else:
-        print(scene.summary())
+        print(scene.summary(limit=0))
 
     if args.out:
         t1 = time.perf_counter()
-        out_p = scene.export(args.out)
+        out_p = scene.export(args.out, merge=args.merge)
         print(f"EXPORTED: {out_p} ({out_p.stat().st_size / 1024:.1f} KB in {(time.perf_counter() - t1)*1000:.0f}ms)")
         if args.viewer:
             vp = write_html_viewer(out_p, html_path=args.viewer if isinstance(args.viewer, str) else None, title=scene.name)
@@ -217,6 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     pb = sub.add_parser("build", help="Run a modeling script, audit, render, and export")
     pb.add_argument("script", help="Path to Python modeling script")
     pb.add_argument("--out", "-o", help="Export model path (.glb/.gltf/.obj/.stl/.ply/.3mf/.usdz/.step)")
+    pb.add_argument("--merge", action="store_true", help="Join GLB/glTF parts by material for fewer draw calls")
     pb.add_argument("--render", "-r", help="Render diagnostic contact sheet PNG path")
     _add_render_flags(pb)
     pb.add_argument("--audit", action="store_true", help="Run spatial/topological audit")
@@ -305,8 +307,20 @@ def main(argv: list[str] | None = None) -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
-    rc = args.func(args)
+    try:
+        rc = args.func(args)
+    except Exception as exc:
+        if os.environ.get("MESHWORK_DEBUG"):
+            raise
+        script = getattr(args, "script", None)
+        print("ERROR " + "\n  ".join(explain(exc, Path(script).resolve() if script else None)), file=sys.stderr)
+        rc = 1
     raise SystemExit(rc)
+
+
+def mcp_entry() -> None:
+    """`meshwork-mcp`"""
+    raise SystemExit(cmd_mcp(argparse.Namespace()))
 
 
 if __name__ == "__main__":

@@ -8,8 +8,11 @@ from typing import Any
 import numpy as np
 
 from ..core.mesh import MeshData
-from ..core.topology import inside, is_closed, nearest, surface_distance, weld
-from .scene import Part, Scene
+from ..core.topology import LazyModule, inside, surface_distance
+from .contact import Groups, Solid, box_pairs, gap
+from .scene import InstanceGroup, Part, Scene
+
+shapely = LazyModule("shapely")
 
 
 @dataclass
@@ -69,9 +72,11 @@ class AuditReport:
             f"mesh_health(open={self.open_edges}, nm={self.non_manifold_edges}, inv={self.inverted_edges}, zero_area={self.zero_area_tris})"
         ]
         if self.issues:
-            for iss in self.issues:
+            for iss in sorted(self.issues, key=lambda i: ("ERROR", "WARN", "INFO").index(i.severity))[:12]:
                 sug = f" -> {iss.suggestion}" if iss.suggestion else ""
                 lines.append(f"  [{iss.severity}] {iss.code} ({iss.part}): {iss.message}{sug}")
+            if len(self.issues) > 12:
+                lines.append(f"  ... {len(self.issues) - 12} more. Fix these first.")
         else:
             lines.append("  No audit issues found.")
 
@@ -108,54 +113,19 @@ class AuditReport:
         }
 
 
-def _sample_surface_points(part: Part, max_samples: int = 400) -> np.ndarray:
-    """Fast deterministic surface point sampling (vertices + triangle centroids) for proximity & contact analysis."""
+def _sample_surface_points(part: Part, count: int = 256) -> np.ndarray:
+    """Points spread evenly just under the surface, so faces that only touch do not count as overlap."""
     wm = part.world_mesh()
-    verts = wm.vertices
-    faces = wm.faces
-    if len(faces) == 0:
-        return verts
-    centroids = verts[faces].mean(axis=1)
-    pts = np.vstack([verts, centroids])
-    if len(pts) > max_samples:
-        idx = np.linspace(0, len(pts) - 1, max_samples, dtype=np.int32)
-        pts = pts[idx]
-    return pts
-
-
-def _exact_gap(a: tuple[np.ndarray, np.ndarray], b: tuple[np.ndarray, np.ndarray], reach: float) -> float:
-    """Distance from the vertices of `a` to the faces of `b`, looking only where they come within `reach`."""
-    v = a[0]
-    lo, hi = b[0].min(axis=0) - reach, b[0].max(axis=0) + reach
-    v = v[np.all((v >= lo) & (v <= hi), axis=1)]
-    if not len(v):
-        return float("inf")
-    v = v[:: max(len(v) // 300, 1)]
-    tri = b[0][b[1]]
-    tri = tri[np.all((tri.min(axis=1) <= v.max(axis=0) + reach) & (tri.max(axis=1) >= v.min(axis=0) - reach), axis=1)]
-    return surface_distance(v, tri[:: max(len(tri) // 6000, 1)])
-
-
-def _group_ids(adj: dict[str, set[str]]) -> dict[str, int]:
-    """Number the connected groups of a contact graph."""
-    ids: dict[str, int] = {}
-    for start in adj:
-        if start in ids:
-            continue
-        stack, number = [start], len(ids)
-        while stack:
-            n = stack.pop()
-            if n not in ids:
-                ids[n] = number
-                stack.extend(adj[n])
-    return ids
-
-
-def _aabb_distance(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> float:
-    dx = max(0.0, float(a0[0] - b1[0]), float(b0[0] - a1[0]))
-    dy = max(0.0, float(a0[1] - b1[1]), float(b0[1] - a1[1]))
-    dz = max(0.0, float(a0[2] - b1[2]), float(b0[2] - a1[2]))
-    return float(np.sqrt(dx * dx + dy * dy + dz * dz))
+    tri = wm.vertices[wm.faces]
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    size = np.linalg.norm(normal, axis=1)
+    area = np.cumsum(size)
+    skin = 1e-5 * float(np.linalg.norm(np.ptp(wm.vertices, axis=0)))
+    k = np.minimum(np.searchsorted(area, (np.arange(count) + 0.5) / count * area[-1]), len(tri) - 1)
+    u, v = (np.arange(count) * 0.7548776662) % 1.0, (np.arange(count) * 0.5698402910) % 1.0
+    fold = u + v > 1.0
+    u, v = np.where(fold, 1.0 - u, u)[:, None], np.where(fold, 1.0 - v, v)[:, None]
+    return tri[k, 0] + u * (tri[k, 1] - tri[k, 0]) + v * (tri[k, 2] - tri[k, 0]) - skin * normal[k] / np.maximum(size[k], 1e-30)[:, None]
 
 
 def _aabb_overlap_ratio(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> tuple[float, float]:
@@ -169,12 +139,46 @@ def _aabb_overlap_ratio(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.n
     return float(np.min(ov)), ov_vol / max(min(va, vb), 1e-9)
 
 
-def _has_interior_overlap(points: np.ndarray, target: tuple[np.ndarray, np.ndarray], target_bounds: tuple[np.ndarray, np.ndarray]) -> bool:
-    probe = points[::4] if len(points) > 32 else points
+def _has_interior_overlap(points: np.ndarray, target: Solid, target_bounds: tuple[np.ndarray, np.ndarray]) -> bool:
     bmin, bmax = target_bounds
-    candidates = probe[np.all((probe > bmin) & (probe < bmax), axis=1)]
-    threshold = 0.18 * len(probe)
-    return len(candidates) > threshold and np.count_nonzero(inside(candidates, *target)) > threshold
+    candidates = points[np.all((points > bmin) & (points < bmax), axis=1)]
+    threshold = 0.18 * len(points)
+    return len(candidates) > threshold and np.count_nonzero(inside(candidates, target.vertices, target.faces)) > threshold
+
+
+def _instance_boxes(group: InstanceGroup, solid: Solid) -> tuple[np.ndarray, np.ndarray]:
+    """Tight world box of every instance."""
+    m = np.asarray(group.transforms, dtype=np.float64)
+    lo, hi = np.empty((len(m), 3)), np.empty((len(m), 3))
+    step = max(3_000_000 // len(solid.vertices), 1)
+    for i in range(0, len(m), step):
+        v = solid.vertices @ m[i : i + step, :3, :3].transpose(0, 2, 1) + m[i : i + step, None, :3, 3]
+        lo[i : i + step], hi[i : i + step] = v.min(axis=1), v.max(axis=1)
+    return lo, hi
+
+
+def _extremes(solid: Solid) -> np.ndarray:
+    """The outermost corners in 26 directions."""
+    v = solid.vertices
+    directions = np.array([[x, y, z] for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if x or y or z])
+    return v[np.unique(np.argmax(v @ directions.T, axis=0))]
+
+
+def _buried(group: InstanceGroup, solid: Solid, lo: np.ndarray, hi: np.ndarray, parts: list[tuple[str, Solid, np.ndarray, np.ndarray]]) -> dict[str, int]:
+    """How many instances sit completely inside an opaque part, where nobody can see them."""
+    ends = _extremes(solid)
+    out = {}
+    for name, host, h0, h1 in parts:
+        held = np.nonzero(np.all((lo > h0) & (hi < h1), axis=1))[0]
+        if len(held):
+            held = held[inside((lo[held] + hi[held]) / 2, host.vertices, host.faces)]
+        if len(held):
+            m = np.asarray(group.transforms)[held]
+            pts = ends @ m[:, :3, :3].transpose(0, 2, 1) + m[:, None, :3, 3]
+            count = int(inside(pts.reshape(-1, 3), host.vertices, host.faces).reshape(len(held), -1).all(axis=1).sum())
+            if count:
+                out[name] = count
+    return out
 
 
 def audit_scene(
@@ -183,13 +187,17 @@ def audit_scene(
     near_gap_tol: float | None = None,
     check_grounding: bool = False,
 ) -> AuditReport:
-    """Run comprehensive spatial + topological audit on a Scene in milliseconds."""
+    """Check every mesh, then prove that every part and every instance is held up by something it really touches.
+
+    `contact_tol` is the largest gap that still counts as contact: 0.2% of the scene, never more than 5 mm.
+    Tag things that are meant to hover with `floating_ok`.
+    """
     bmin, bmax = scene.bounds()
     dims = bmax - bmin
-    scene_scale = max(float(np.linalg.norm(dims)), 0.05)
+    scene_scale = max(float(np.linalg.norm(dims)), 1e-4)
 
-    c_tol = (0.015 * scene_scale) if contact_tol is None else float(contact_tol)
-    g_tol = (0.045 * scene_scale) if near_gap_tol is None else float(near_gap_tol)
+    c_tol = min(0.002 * scene_scale, 0.005) if contact_tol is None else float(contact_tol)
+    g_tol = min(0.045 * scene_scale, 0.05) if near_gap_tol is None else float(near_gap_tol)
 
     issues: list[AuditIssue] = []
     contacts: list[ContactEdge] = []
@@ -219,9 +227,12 @@ def audit_scene(
             issues.append(AuditIssue("WARN", code, name, f"{count} {description} in float32 precision.", suggestion))
         return stats
 
-    bounds_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    pts_map: dict[str, np.ndarray] = {}
-    solid_map: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    # Everything that needs support, parts first: its name, solid, box, tags, and instance number (-1 for a part).
+    names: list[str] = []
+    solids: list[Solid] = []
+    copy_of: list[int] = []
+    boxes: list[np.ndarray] = []
+    pts_map: dict[int, np.ndarray] = {}
 
     for name, part in scene.parts.items():
         wm = part.world_mesh()
@@ -230,11 +241,16 @@ def audit_scene(
             continue
         if stats["watertight"]:
             watertight_count += 1
-        b0, b1 = wm.bounds
-        bounds_map[name] = (b0, b1)
-        pts = _sample_surface_points(part)
-        pts_map[name] = pts
-        solid_map[name] = weld(wm.vertices, wm.faces)
+        names.append(name)
+        solids.append(Solid(wm.vertices, wm.faces))
+        copy_of.append(-1)
+        boxes.append(np.array(wm.bounds)[None])
+    part_count = len(names)
+    hosts = [
+        (n, s, b[0, 0], b[0, 1])
+        for n, s, b in zip(names, solids, boxes)
+        if s.closed and scene.parts[n].material.transmission == 0.0 and scene.parts[n].material.base_color[3] >= 1.0
+    ]
 
     for name, group in scene.instances.items():
         if not group.transforms:
@@ -245,8 +261,24 @@ def audit_scene(
         invalid_count = np.count_nonzero(~finite) + np.count_nonzero(singular)
         if invalid_count:
             issues.append(AuditIssue("ERROR", "DEGENERATE", name, f"{invalid_count} non-finite or singular instance transforms in float32."))
-        for piece in group.pieces:
-            check_mesh(piece.mesh, f"{name}/{piece.suffix}", group.tags)
+        sound = [piece.mesh for piece in group.pieces if check_mesh(piece.mesh, f"{name}/{piece.suffix}", group.tags) is not None]
+        if invalid_count or not sound:
+            continue
+        copies = len(transforms) - len(np.unique(np.round(transforms.reshape(len(transforms), -1) / max(c_tol, 1e-9)), axis=0))
+        if copies:
+            issues.append(AuditIssue("WARN", "DUPLICATE_INSTANCE", name, f"{copies} instances sit exactly on top of another one.", "Remove the repeated transforms."))
+        start = np.cumsum([0, *(m.vertex_count for m in sound[:-1])])
+        template = Solid(np.vstack([m.vertices for m in sound]), np.vstack([m.faces + o for m, o in zip(sound, start)]))
+        lo, hi = _instance_boxes(group, template)
+        if hidden := _buried(group, template, lo, hi, hosts):
+            count = sum(hidden.values())
+            where = ", ".join(f"'{host}' ({n})" for host, n in sorted(hidden.items(), key=lambda kv: -kv[1])[:4])
+            level = "WARN" if count > 0.05 * len(lo) else "INFO"
+            issues.append(AuditIssue(level, "BURIED", name, f"{count} of {len(lo)} instances are completely inside {where} and cannot be seen.", "Move them to the surface or remove them."))
+        names += [name] * len(lo)
+        solids += [template] * len(lo)
+        copy_of += range(len(lo))
+        boxes.append(np.stack([lo, hi], axis=1))
 
     total_triangles = scene.total_triangles()
     if not total_triangles:
@@ -263,162 +295,8 @@ def audit_scene(
             )
         )
 
-    # Adjacency for connectivity / floating check
-    adj: dict[str, set[str]] = {n: set() for n in bounds_map}
-    nearest_dist: dict[str, tuple[float, str]] = {n: (float("inf"), "") for n in bounds_map}
-    near_gap_candidates: list[tuple[str, str, float, bool]] = []
-    unsure: list[tuple[str, str, float, bool]] = []
-
-    valid_names = list(bounds_map.keys())
-    for i in range(len(valid_names)):
-        na = valid_names[i]
-        pa = scene.parts[na]
-        a0, a1 = bounds_map[na]
-        for j in range(i + 1, len(valid_names)):
-            nb = valid_names[j]
-            pb = scene.parts[nb]
-            b0, b1 = bounds_map[nb]
-
-            box_d = _aabb_distance(a0, a1, b0, b1)
-            # Track rough nearest neighbor even if far
-            if box_d < nearest_dist[na][0]:
-                nearest_dist[na] = (box_d, nb)
-            if box_d < nearest_dist[nb][0]:
-                nearest_dist[nb] = (box_d, na)
-
-            if box_d > g_tol * 1.5:
-                continue
-
-            surf_d = float(nearest(pts_map[na], pts_map[nb]).min())
-
-            if surf_d < nearest_dist[na][0]:
-                nearest_dist[na] = (surf_d, nb)
-            if surf_d < nearest_dist[nb][0]:
-                nearest_dist[nb] = (surf_d, na)
-
-            declared = (
-                (nb in pa.allow_overlap_with)
-                or (na in pb.allow_overlap_with)
-                or (pa.parent == nb)
-                or (pb.parent == na)
-                or ("terrain" in pa.tags)
-                or ("terrain" in pb.tags)
-                or ("water" in pa.tags)
-                or ("water" in pb.tags)
-            )
-
-            ov_depth, ov_ratio = _aabb_overlap_ratio(a0, a1, b0, b1)
-            # Check deep true interior penetration if undeclared and AABBs strongly overlap
-            severe_clip = False
-            if not declared and ov_ratio > 0.12 and ov_depth > c_tol:
-                sa, sb = solid_map[na], solid_map[nb]
-                if is_closed(sa[1]) and is_closed(sb[1]):
-                    severe_clip = _has_interior_overlap(pts_map[na], sb, (b0, b1)) or _has_interior_overlap(
-                        pts_map[nb], sa, (a0, a1)
-                    )
-
-            if severe_clip:
-                adj[na].add(nb)
-                adj[nb].add(na)
-                contacts.append(ContactEdge(na, nb, "OVERLAPPING", 0.0, False))
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "UNINTENDED_OVERLAP",
-                        f"{na}+{nb}",
-                        f"Substantial overlap (min axis={ov_depth:.4f}m, vol_ratio={ov_ratio:.2f}) not declared.",
-                        f"Adjust offset/socket or call scene.allow_overlap('{na}', '{nb}') if intentional.",
-                    )
-                )
-            elif surf_d <= c_tol or ov_depth > 0.0:
-                adj[na].add(nb)
-                adj[nb].add(na)
-                rel = "ATTACHED" if declared else "CONTACT"
-                contacts.append(ContactEdge(na, nb, rel, surf_d, declared))
-            else:
-                unsure.append((na, nb, surf_d, declared))
-
-    # Samples miss the middle of large flat faces. Measure to the real triangles, but only where a part still looks loose.
-    group = _group_ids(adj)
-    for na, nb, surf_d, declared in sorted(unsure, key=lambda c: c[2]):
-        if group[na] == group[nb]:
-            continue
-        gap = min(surf_d, _exact_gap(solid_map[na], solid_map[nb], g_tol), _exact_gap(solid_map[nb], solid_map[na], g_tol))
-        for one, other in ((na, nb), (nb, na)):
-            if gap < nearest_dist[one][0]:
-                nearest_dist[one] = (gap, other)
-        if gap <= c_tol:
-            adj[na].add(nb)
-            adj[nb].add(na)
-            contacts.append(ContactEdge(na, nb, "ATTACHED" if declared else "CONTACT", gap, declared))
-            old, new = group[nb], group[na]
-            group = {n: new if g == old else g for n, g in group.items()}
-        elif gap <= g_tol and not ({"decorative"} & (scene.parts[na].tags | scene.parts[nb].tags)):
-            near_gap_candidates.append((na, nb, gap, declared))
-
-    # Compute connected components once, then evaluate NEAR_GAP & FLOATING cleanly
-    comp_id: dict[str, int] = {}
-    components: list[set[str]] = []
-    for n in valid_names:
-        if n in comp_id:
-            continue
-        cid = len(components)
-        comp: set[str] = set()
-        stack = [n]
-        while stack:
-            cur = stack.pop()
-            if cur in comp:
-                continue
-            comp.add(cur)
-            comp_id[cur] = cid
-            stack.extend(adj[cur] - comp)
-        components.append(comp)
-
-    # Only warn about parts that are not already connected, and once per loose piece: at its smallest gap.
-    near_gap_candidates.sort(key=lambda c: c[2])
-    told: set[frozenset[int]] = set()
-    for na, nb, surf_d, declared in near_gap_candidates:
-        pair = frozenset((comp_id[na], comp_id[nb]))
-        if len(pair) == 2 and pair not in told:
-            told.add(pair)
-            contacts.append(ContactEdge(na, nb, "NEAR_GAP", surf_d, declared))
-            issues.append(
-                AuditIssue(
-                    "WARN",
-                    "NEAR_GAP",
-                    f"{na}<->{nb}",
-                    f"Small gap of {surf_d:.4f}m between disconnected nearby parts.",
-                    f"Attach '{na}' to '{nb}' via sockets.",
-                )
-            )
-
-    # Connectivity / floating detection (only meaningful for assemblies with >= 2 parts)
-    if len(valid_names) >= 2 and len(components) > 1:
-        def _comp_key(c: set[str]) -> tuple[int, int]:
-            has_g = int(any("ground" in scene.parts[x].tags or "terrain" in scene.parts[x].tags for x in c))
-            return (has_g, len(c))
-
-        main_comp = max(components, key=_comp_key)
-        for comp in components:
-            if comp is main_comp:
-                continue
-            for n in sorted(comp):
-                p = scene.parts[n]
-                if "floating_ok" in p.tags or "water" in p.tags:
-                    continue
-                b0, _ = bounds_map[n]
-                if scene.terrain is None and abs(float(b0[1] - bmin[1])) <= c_tol:
-                    continue
-                nd, n_other = nearest_dist[n]
-                issues.append(
-                    AuditIssue(
-                        "WARN",
-                        "FLOATING",
-                        n,
-                        f"Disconnected from main assembly (nearest='{n_other}', gap={nd:.4f}m).",
-                        f"Use scene.attach('{n}', ..., '{n_other}', ...) or scene.seat_on('{n}').",
-                    )
-                )
+    if names:
+        _check_support(scene, names, solids, copy_of, np.concatenate(boxes), part_count, pts_map, c_tol, g_tol, issues, contacts)
 
     return AuditReport(
         scene_name=scene.name,
@@ -432,3 +310,198 @@ def audit_scene(
         issues=issues,
         contacts=contacts,
     )
+
+
+def _check_support(
+    scene: Scene,
+    names: list[str],
+    solids: list[Solid],
+    copy_of: list[int],
+    boxes: np.ndarray,
+    part_count: int,
+    pts_map: dict[int, np.ndarray],
+    c_tol: float,
+    g_tol: float,
+    issues: list[AuditIssue],
+    contacts: list[ContactEdge],
+) -> None:
+    """Join everything that touches, then report overlaps, small gaps, and whatever is left hanging in the air."""
+    lo, hi = boxes[:, 0], boxes[:, 1]
+    count = len(names)
+    tags = [scene.parts[n].tags if c < 0 else scene.instances[n].tags for n, c in zip(names, copy_of)]
+    volume = np.prod(hi - lo + c_tol, axis=1)
+    deep = min(0.015 * float(np.linalg.norm(hi.max(axis=0) - lo.min(axis=0))), 0.05)  # shallower joints are normal construction
+
+    def solid(i: int) -> Solid:
+        return solids[i] if copy_of[i] < 0 else solids[i].placed(np.asarray(scene.instances[names[i]].transforms[copy_of[i]]))
+
+    def points(i: int) -> np.ndarray:
+        if i not in pts_map:
+            pts_map[i] = _sample_surface_points(scene.parts[names[i]])
+        return pts_map[i]
+
+    def declared(i: int, j: int) -> bool:
+        if copy_of[i] >= 0 or copy_of[j] >= 0:
+            return True
+        a, b = scene.parts[names[i]], scene.parts[names[j]]
+        related = b.name in a.allow_overlap_with or a.name in b.allow_overlap_with or a.parent == b.name or b.parent == a.name
+        return related or bool({"terrain", "water"} & (a.tags | b.tags))
+
+    # The last number stands for the ground: whatever reaches the lowest level of a scene without terrain stands on it.
+    groups = Groups(count + 1)
+    if scene.terrain is None:
+        for i in np.nonzero(lo[:, 1] <= lo[:, 1].min() + c_tol)[0]:
+            groups.join(int(i), count)
+
+    first, second = box_pairs(lo, hi, c_tol)
+    keep = np.ones(len(first), dtype=bool)
+    sure = np.zeros(len(first), dtype=bool)
+    mixed = np.nonzero((first < part_count) & (second >= part_count))[0]
+    owner = np.unique(names, return_inverse=True)[1]
+    for i, g in np.unique(np.column_stack([first[mixed], owner[second[mixed]]]), axis=0).tolist():
+        rows = mixed[(first[mixed] == i) & (owner[second[mixed]] == g)]
+        ends = _extremes(solids[second[rows[0]]])
+        m = np.asarray(scene.instances[names[second[rows[0]]]].transforms)[[copy_of[k] for k in second[rows]]]
+        placed = ends @ m[:, :3, :3].transpose(0, 2, 1) + m[:, None, :3, 3]
+        keep[rows], sure[rows] = _meet(solids[i], lo[second[rows]] - c_tol, hi[second[rows]] + c_tol, placed, c_tol)
+    first, second, sure = first[keep], second[keep], sure[keep]
+    kind = (first >= part_count).astype(int) + (second >= part_count)
+    order = np.lexsort((volume[first] + volume[second], kind))
+    for i, j, touching in zip(first[order].tolist(), second[order].tolist(), sure[order].tolist()):
+        known = declared(i, j)
+        if not known:
+            depth, ratio = _aabb_overlap_ratio(lo[i], hi[i], lo[j], hi[j])
+            if ratio > 0.12 and depth > deep and solids[i].closed and solids[j].closed:
+                if _has_interior_overlap(points(i), solids[j], (lo[j], hi[j])) or _has_interior_overlap(points(j), solids[i], (lo[i], hi[i])):
+                    groups.join(i, j)
+                    contacts.append(ContactEdge(names[i], names[j], "OVERLAPPING", 0.0, False))
+                    issues.append(
+                        AuditIssue(
+                            "WARN",
+                            "UNINTENDED_OVERLAP",
+                            f"{names[i]}+{names[j]}",
+                            f"Substantial overlap (min axis={depth:.4f}m, vol_ratio={ratio:.2f}) not declared.",
+                            f"Adjust offset/socket or call scene.allow_overlap('{names[i]}', '{names[j]}') if intentional.",
+                        )
+                    )
+                    continue
+        if groups.root(i) == groups.root(j):
+            continue
+        found = 0.0 if touching else gap(solid(i), solid(j), c_tol * 1.0001)
+        if found <= c_tol * 1.0001:
+            groups.join(i, j)
+            if len(contacts) < 5000:
+                contacts.append(ContactEdge(names[i], names[j], "ATTACHED" if known else "CONTACT", found, known))
+
+    root = np.array([groups.root(i) for i in range(count)])
+    labels = np.unique(root)
+    if len(labels) < 2:
+        return
+
+    first, second = box_pairs(lo[:part_count], hi[:part_count], g_tol)
+    apart = root[first] != root[second]
+    near = []
+    for i, j in zip(first[apart].tolist(), second[apart].tolist()):
+        if not {"decorative", "floating_ok"} & (tags[i] | tags[j]):
+            near.append((gap(solids[i], solids[j], g_tol), i, j))
+    told: set[tuple[int, int]] = set()
+    for distance, i, j in sorted(near):
+        pair = (min(root[i], root[j]), max(root[i], root[j]))
+        if distance < g_tol and pair not in told:
+            told.add(pair)
+            contacts.append(ContactEdge(names[i], names[j], "NEAR_GAP", distance, declared(i, j)))
+            issues.append(
+                AuditIssue("WARN", "NEAR_GAP", f"{names[i]}<->{names[j]}", f"Small gap of {distance:.4f}m between disconnected nearby parts.", f"Attach '{names[i]}' to '{names[j]}' via sockets.")
+            )
+
+    def rank(label: int) -> tuple[bool, float]:
+        members = np.nonzero(root == label)[0]
+        solid_ground = any(tags[i] & {"ground", "terrain"} for i in members.tolist())
+        size = float(np.linalg.norm(hi[members].max(axis=0) - lo[members].min(axis=0)))
+        return solid_ground, 3.0 * size if label == groups.root(count) else size  # what stands is the base, unless it is a mere crumb
+
+    main = max(labels.tolist(), key=rank)
+    loose_copies: dict[str, list[int]] = {}
+    for label in labels.tolist():
+        members = np.nonzero(root == label)[0]
+        if label == main or any(tags[i] & {"floating_ok", "water"} for i in members.tolist()):
+            continue
+        held = members[members < part_count]
+        if not len(held):
+            for i in members.tolist():
+                loose_copies.setdefault(names[i], []).append(i)
+            continue
+        lead = int(held[np.argmax(volume[held])])
+        other, distance = _nearest(lead, members, lo, hi, solids, part_count)
+        more = f" (with {len(members) - 1} attached to it)" if len(members) > 1 else ""
+        issues.append(
+            AuditIssue(
+                "WARN",
+                "FLOATING",
+                names[lead],
+                f"Touches nothing{more}. Nearest is '{names[other]}', {distance:.4f}m away.",
+                f"Use scene.attach('{names[lead]}', ..., '{names[other]}', ...) or scene.seat_on('{names[lead]}'), or tag it 'floating_ok'.",
+            )
+        )
+    for name, members in loose_copies.items():
+        i = members[0]
+        other, distance = _nearest(i, np.array(members), lo, hi, solids, part_count)
+        at = ", ".join(f"{x:.3g}" for x in (lo[i] + hi[i]) / 2)
+        issues.append(
+            AuditIssue(
+                "WARN",
+                "FLOATING",
+                name,
+                f"{len(members)} of {scene.instances[name].instance_count} instances touch nothing. #{copy_of[i]} at ({at}) is {distance:.4f}m from '{names[other]}'.",
+                "Correct those transforms, or add the group with tags={'floating_ok'}.",
+            )
+        )
+
+
+def _meet(host: Solid, lo: np.ndarray, hi: np.ndarray, ends: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """For many copies next to one part: which could touch it at all, and which surely do.
+
+    `lo` and `hi` are the boxes of the copies, `ends` (copies, points, 3) their outermost corners.
+    """
+    tri = host.vertices[host.faces]
+    t0, t1 = tri.min(axis=1), tri.max(axis=1)
+    tree = shapely.STRtree(shapely.box(t0[:, 0], t0[:, 2], t1[:, 0], t1[:, 2]))
+    i, k = tree.query(shapely.box(lo[:, 0], lo[:, 2], hi[:, 0], hi[:, 2]))
+    near = (t0[k, 1] <= hi[i, 1]) & (t1[k, 1] >= lo[i, 1])
+    i, k = i[near], k[near]
+    could = np.bincount(i, minlength=len(lo)) > 0
+    sure = np.zeros(len(lo), dtype=bool)
+    corner = tri[:, 0]
+    normal = np.cross(tri[:, 1] - corner, tri[:, 2] - corner)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-30)
+    for at in range(0, len(i), 20_000):
+        a, b = i[at : at + 20_000], k[at : at + 20_000]
+        p, n = ends[a], normal[b][:, None]
+        ok = np.abs(np.einsum("ptj,ptj->pt", p - corner[b][:, None], np.broadcast_to(n, p.shape))) <= tol
+        for e in range(3):  # above the face itself
+            edge = (tri[b, (e + 1) % 3] - tri[b, e])[:, None]
+            ok &= np.einsum("ptj,ptj->pt", np.cross(np.broadcast_to(edge, p.shape), p - tri[b, e][:, None]), np.broadcast_to(n, p.shape)) >= 0.0
+        sure[a[ok.any(axis=1)]] = True
+    if host.closed:  # a corner under the surface is contact too
+        rest = np.nonzero(~sure)[0]
+        held = inside(ends[rest].reshape(-1, 3), host.vertices, host.faces).reshape(len(rest), ends.shape[1]).any(axis=1)
+        sure[rest[held]] = True
+    return could | sure, sure
+
+
+def _nearest(i: int, own: np.ndarray, lo: np.ndarray, hi: np.ndarray, solids: list[Solid], part_count: int) -> tuple[int, float]:
+    """The closest thing outside `own`, and roughly how far away its surface is."""
+    apart = np.linalg.norm(np.maximum(np.maximum(lo[i] - hi, lo - hi[i]), 0.0), axis=1)
+    apart[own] = np.inf
+    best = (int(np.argmin(apart)), float(apart.min()))
+    corners = np.array([[x, y, z] for x in (0, 0.5, 1) for y in (0, 0.5, 1) for z in (0, 0.5, 1)])
+    probe = solids[i].vertices[:: max(len(solids[i].vertices) // 200, 1)] if i < part_count else lo[i] + corners * (hi[i] - lo[i])
+    found = []
+    for j in np.argsort(apart)[:4].tolist():
+        if j < part_count and np.isfinite(apart[j]):
+            tri = solids[j].vertices[solids[j].faces]
+            found.append((surface_distance(probe, tri[:: max(len(tri) // 6000, 1)]), j))
+    if found and i < part_count or found and best[0] < part_count:
+        distance, j = min(found)
+        return j, distance
+    return best

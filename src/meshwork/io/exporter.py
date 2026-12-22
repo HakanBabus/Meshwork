@@ -70,6 +70,7 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
         return max(abs(float(np.linalg.det(np.asarray(m)[:3, :3]))) ** (1 / 3), 1e-9)
 
     lod = copy(scene)
+    lod.moving = {k: (pats, tuple(scene.pivot_point(at))) for k, (pats, at) in scene.moving.items()}  # LODs turn about the same points
     lod.parts = {}
     for name, part in scene.parts.items():
         lod.parts[name] = copy(part)
@@ -85,17 +86,20 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
     return lod
 
 
-def export_scene(scene: Scene, path: str | Path, texture_limit: int | None = None) -> Path:
+def export_scene(scene: Scene, path: str | Path, texture_limit: int | None = None, merge: bool = False) -> Path:
     """Write `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, `.usdz`, or `.step`, chosen by the file extension.
 
     `texture_limit` caps texture size in pixels for GLB, glTF, and USDZ.
+    `merge` joins GLB and glTF parts by material, for few draw calls in a game. Groups from `scene.movable()` stay separate.
     """
     out = Path(path)
     ext = out.suffix.lower()
     if ext not in WRITERS:
         raise ValueError(f"Unsupported format '{ext}'. Use one of: {', '.join(WRITERS)}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    if texture_limit and ext in (".glb", ".gltf", ".usdz"):
+    if ext in (".glb", ".gltf"):
+        WRITERS[ext](scene, out, texture_limit, merge)
+    elif texture_limit and ext == ".usdz":
         WRITERS[ext](scene, out, texture_limit)
     else:
         WRITERS[ext](scene, out)

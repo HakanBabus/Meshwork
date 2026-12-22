@@ -23,7 +23,7 @@ Oyun objeleri, ürünler, odalar ve koca dünyalar. Python ile yazılır, teslim
 
 > `skills/meshwork/SKILL.md` dosyasını oku, sonra `output/living_room` içine **sıcak, modern bir oturma odası** yap.
 
-İstek bundan ibaretti (İngilizce yazılmıştı). Claude Sonnet 5.6 işi 12 dakikada ve üç inceleme turunda bitirdi. Mobilyayı, şömineyi ve ışığı kendi seçti; yazdığı [model.py](examples/living_room/model.py) dosyasına sonradan kimse dokunmadı. <sub>Görsel, parke malzemesini iyileştirdikten sonra aynı dosyadan yeniden çekildi.</sub>
+İstek bundan ibaretti (İngilizce yazılmıştı). Claude Sonnet 5.6 işi 12 dakikada ve üç inceleme turunda bitirdi. Mobilyayı, şömineyi ve ışığı kendi seçti; yazdığı [model.py](examples/living_room/model.py) dosyası yazdığı gibi duruyor; yalnızca sıkılaştırdığımız denetim, sepetin üstünde havada kalan üç battaniye rulosu bulunca onları 1 cm indirdik. <sub>Görsel, parke malzemesini iyileştirdikten sonra aynı dosyadan yeniden çekildi.</sub>
 
 ## Ajanlar erken bırakır, Meshwork bıraktırmaz
 
@@ -49,11 +49,11 @@ flowchart LR
 | **Tanım** (`brief`) | konuyu, kaynaklarını ve gerçek ölçüsünü yazmak |
 | **Kurulum** (`build`) | betiği çalışır hâle getirmek; yanlış çağrıda doğru imza gösterilir |
 | **Ölçü** (`spec`) | boyutu, parçaları ve üçgen bütçesini tanıma uydurmak |
-| **Geometri** (`mesh`) | açık kenar, bozuk yüzey ve havada duran parça bırakmamak |
+| **Geometri** (`mesh`) | açık kenar ve bozuk yüzey bırakmamak; her parçayı ve kopyayı onu taşıyan şeye gerçekten değdirmek |
 | **İşçilik** (`craft`) | kenar, yuvarlaklık, ayrıntı, malzeme, doku ölçeği ve titreyen yüzeylerden 80/100 almak |
 | **Bakış** (`look`) | görüntüleri inceleyip en zayıf parçayı söylemek ve değiştirmek; en az iki tur |
 
-Sonunda `model.glb`, oyun objeleri için iki LOD, tarayıcıda açılan bir görüntüleyici ve bitmiş bir kapak görseli çıkar.
+Sonunda `model.glb`, oyun objeleri için iki LOD, tarayıcıda açılan bir görüntüleyici ve bitmiş bir kapak görseli çıkar. Parçalar çıkışta malzemeye göre birleştirilir: aşağıdaki gramofon 130 yerine 24 çizim çağrısıyla gelir.
 
 <table>
 <tr>
@@ -104,12 +104,16 @@ MCP kullanıyorsan sunucuyu ekle. `forge` aracı aynı kapılardan geçirir. Ayr
 
 ## Token harcatmaz
 
-- Beceri dosyası yaklaşık 1.400 token. API konuları yalnızca gerekince yüklenir.
+- Beceri dosyası yaklaşık 1.700 token. API konuları yalnızca gerekince yüklenir.
 - Bir forge çalıştırması en fazla dokuz satır yazar.
 - Her inceleme turu tek görseldir: modelin bütünü iki açıdan, yanında her turda yeni parçalara geçen yakın çekimler.
 - Görseller saklanır, değişmeyen model ikinci kez çizilmez.
 
 ## Galeri
+
+<img src="docs/assets/gramophone.jpg" alt="Yaprak biçimli pirinç borulu, meşe kasalı ve taş plaklı antika gramofon" width="100%"/>
+
+<a href="examples/gramophone/model.py">Gramofon</a> · 97.480 üçgen, iki LOD, 24 çizim çağrısı. Döner tabla, kol, ses kolu ve fren ayrı parçalardır; oyunda hareket ettirebilirsiniz.
 
 <img src="docs/assets/shrine.jpg" alt="Gün batımında yüzen bir adada kırmızı torii kapısı ve kiraz ağacının altında küçük bir tapınak" width="100%"/>
 

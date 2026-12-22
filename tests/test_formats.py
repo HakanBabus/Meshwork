@@ -145,3 +145,38 @@ def test_file_repair_fills_a_small_hole_instead_of_doubling_the_wall(tmp_path):
     repair_mesh_file(tmp_path / "hole.stl", tmp_path / "ok.stl")
     fixed = trimesh.load(str(tmp_path / "ok.stl"))
     assert len(fixed.faces) == len(ball.faces) and fixed.is_watertight
+
+
+def test_merged_glb_joins_by_material_and_keeps_moving_parts(tmp_path):
+    from meshwork.io.formats import draw_calls
+
+    s = Scene("winch")
+    for i in range(6):  # equal finishes made separately must still count as one
+        s.add(f"leg_{i}", box(0.1, 0.4, 0.1, bevel=0.01), mat_paint("green", (0.1, 0.4, 0.1)), pos=(0.3 * i, 0.2, 0))
+    s.add("axle", cylinder(0.02, 0.1), mat_metal("steel"), pos=(0, 0.6, 0.4), rot=(90, 0, 0))
+    s.add("crank_arm", box(0.02, 0.3, 0.02, bevel=0.002), mat_metal("steel"), pos=(0, 0.75, 0.5))
+    s.add("window", sphere(0.05), mat_glass(), pos=(0.5, 0.6, 0))
+    s.add("mirrored", box(0.1, 0.2, 0.3, bevel=0.01), mat_paint("green", (0.1, 0.4, 0.1)), pos=(-0.4, 0.2, 0), scale=(-1, 1, 1))
+    s.add_instances("bolts", [("head", cylinder(0.01, 0.02), mat_metal("steel"))], [mat4_translate(x, 0.21, 0.1) for x in (0.1, 0.2)])
+    s.movable("crank", "crank_*", pivot="axle")
+    s.movable("bolt_pair", "bolts", pivot=(0.0, 1.0, 0.0))
+    s.ground_all(2.0)
+    path = s.export(tmp_path / "m.glb", merge=True)
+    nodes = {n.name: n for n in GLTF2().load(str(path)).nodes}
+    assert set(nodes) == {"winch", "crank", "bolt_pair", "window"}
+    assert draw_calls(path) == 5  # paint, steel, glass, crank, bolts
+    assert np.allclose(nodes["crank"].translation, s.parts["axle"].center)
+    assert nodes["bolt_pair"].translation[1] == pytest.approx(3.0, abs=1e-6)  # the pivot follows ground_all
+    loaded = trimesh.load(str(path), force="scene")
+    assert np.allclose(loaded.bounds, s.bounds(), atol=1e-5)
+    want = sum(abs(p.world_mesh().signed_volume) for p in s.parts.values()) + 2 * s.instances["bolts"].pieces[0].mesh.signed_volume
+    assert loaded.to_mesh().volume == pytest.approx(want, rel=1e-3)  # a flipped part would subtract
+    with pytest.raises(KeyError, match="nothing is named"):
+        s.movable("door", "door_*", pivot="axle")
+
+
+def test_viewer_gives_metals_something_to_reflect(tmp_path, scene):
+    from meshwork import write_html_viewer
+
+    html = write_html_viewer(scene.export(tmp_path / "v.glb", merge=True)).read_text(encoding="utf-8")
+    assert "RoomEnvironment" in html and "scene.environment" in html

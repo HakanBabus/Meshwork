@@ -1,0 +1,22 @@
+{
+  "subject": "Vintage external-horn disc gramophone, c. 1905-1910, Victor III class rear-mount machine with a brass morning-glory horn (fictional maker Aurelia)",
+  "kind": "object",
+  "sources": [
+    "https://victor-victrola.com/victor%20iii.htm",
+    "https://intertique.com/Victor-III.html",
+    "assumption: cabinet about 0.37 m square and 0.19 m high, horn bell about 0.47 m across; the sources give no cabinet drawing"
+  ],
+  "size_m": {"w": 0.66, "h": 0.81, "d": 0.45, "tol": 0.04},
+  "parts": {
+    "silhouette": ["cabinet_body", "horn_bell", "bracket_arm", "tonearm_tube"],
+    "structure": ["cabinet_plinth", "cabinet_cornice", "column_shaft_0", "turntable_platter", "record_disc", "elbow_tube", "horn_stay", "crank_arm"],
+    "detail": ["soundbox_body", "needle_point", "speed_dial_face", "brake_lever", "plate_face", "serial_face", "deck_screw_0", "horn_rib_0", "horn_lip", "crank_handle"]
+  },
+  "materials": ["quarter_sawn_oak", "aged_brass_horn", "nickel_plate", "black_japan", "shellac_record", "green_felt"],
+  "triangle_budget": 100000,
+  "checks": [],
+  "closeup": ["soundbox_body", "crank_handle", "record_disc", "plate_face"],
+  "lighting": "studio",
+  "reference_image": "",
+  "waive": {}
+}

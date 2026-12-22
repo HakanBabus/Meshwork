@@ -571,7 +571,7 @@ repair = [
 
 [package.metadata]
 requires-dist = [
-    { name = "manifold3d", specifier = ">=2.5" },
+    { name = "manifold3d", specifier = ">=3.2" },
     { name = "mapbox-earcut", specifier = ">=1.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.2" },
     { name = "meshwork", extras = ["mcp", "repair"], marker = "extra == 'dev'" },

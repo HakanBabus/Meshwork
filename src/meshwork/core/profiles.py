@@ -214,6 +214,10 @@ class Profile2D:
     @classmethod
     def polygon(cls, points: Sequence[Sequence[float]], fillet: float = 0.0, corner_segs: int = 4) -> Profile2D:
         pts = _ensure_ccw(_dedup_ring(np.asarray(points, dtype=np.float64)))
+        if len(pts) < 3 or not np.isfinite(pts).all():
+            raise ValueError("Profile2D.polygon needs at least 3 different, finite points.")
+        if not shapely.is_valid(shapely.Polygon(pts)):
+            raise ValueError(f"Profile2D.polygon: the outline crosses itself ({shapely.is_valid_reason(shapely.Polygon(pts))}). List the points in order around the shape.")
         if fillet <= 1e-9:
             return cls(pts)
         # Round corners via Shapely buffer(-r).buffer(+r)

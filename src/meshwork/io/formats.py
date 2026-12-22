@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import re
@@ -30,17 +31,21 @@ def _linear(rgb: Any) -> list[float]:
     return [float(max(c, 0.0)) ** 2.2 for c in rgb]
 
 
-def _placed(scene: Scene) -> Iterator[tuple[str, MeshData, Material, np.ndarray, tuple[float, ...]]]:
-    """Every visible object as `(name, mesh, material, transform, tint)`; repeats share their mesh object."""
+def _sourced(scene: Scene) -> Iterator[tuple[str, str, MeshData, Material, np.ndarray, tuple[float, ...]]]:
+    """Every visible object as `(part or group name, name, mesh, material, transform, tint)`; repeats share their mesh object."""
     for name, part in scene.parts.items():
         if part.mesh.triangle_count:
-            yield name, part.mesh, part.material, np.asarray(part.transform), _WHITE
-    for grp in scene.instances.values():
+            yield name, name, part.mesh, part.material, np.asarray(part.transform), _WHITE
+    for name, grp in scene.instances.items():
         colors = grp.colors if grp.colors is not None and len(grp.colors) == len(grp.transforms) else None
         for pc in grp.pieces:
             if pc.mesh.triangle_count:
                 for i, m in enumerate(grp.transforms):
-                    yield f"{grp.name}_{i}_{pc.suffix}", pc.mesh, pc.material, np.asarray(m), tuple(map(float, colors[i])) if colors is not None else _WHITE
+                    yield name, f"{grp.name}_{i}_{pc.suffix}", pc.mesh, pc.material, np.asarray(m), tuple(map(float, colors[i])) if colors is not None else _WHITE
+
+
+def _placed(scene: Scene) -> Iterator[tuple[str, MeshData, Material, np.ndarray, tuple[float, ...]]]:
+    return (item[1:] for item in _sourced(scene))
 
 
 def _vertex_colors(colors: np.ndarray) -> np.ndarray:
@@ -73,7 +78,9 @@ class _Gltf:
         self.limit = texture_limit
         self.blob = bytearray()
         self.images: dict[int, int] = {}
+        self.pictures: dict[bytes, int] = {}  # by content, so equal textures are stored once
         self.materials: dict[tuple, int] = {}
+        self.looks: dict[str, int] = {}
         self.meshes: dict[tuple, int] = {}
         self.primitives: dict[tuple[int, int], dict[str, Any]] = {}
         self.keep: list[Any] = []  # ids are only unique while the objects are alive
@@ -104,10 +111,13 @@ class _Gltf:
     def texture(self, pixels: np.ndarray, quality: int) -> dict[str, int]:
         if id(pixels) not in self.images:
             self.keep.append(pixels)
-            if not self.images:
-                self.add("samplers", {"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})
-            image = self.add("images", {"mimeType": "image/jpeg", "bufferView": self.view(_image_bytes(pixels, self.limit, quality))})
-            self.images[id(pixels)] = self.add("textures", {"sampler": 0, "source": image})
+            digest = hashlib.blake2b(np.ascontiguousarray(pixels).tobytes() + repr((pixels.shape, quality)).encode()).digest()
+            if digest not in self.pictures:
+                if not self.pictures:
+                    self.add("samplers", {"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})
+                image = self.add("images", {"mimeType": "image/jpeg", "bufferView": self.view(_image_bytes(pixels, self.limit, quality))})
+                self.pictures[digest] = self.add("textures", {"sampler": 0, "source": image})
+            self.images[id(pixels)] = self.pictures[digest]
         return {"index": self.images[id(pixels)]}
 
     def material(self, mat: Material, tint: tuple[float, ...], white: bool = False) -> int:
@@ -146,8 +156,24 @@ class _Gltf:
         if ext:
             out["extensions"] = ext
             self.used.update(ext)
-        self.materials[key] = self.add("materials", out)
+        look = json.dumps(out, sort_keys=True)
+        if look not in self.looks:
+            self.looks[look] = self.add("materials", out)
+        self.materials[key] = self.looks[look]
         return self.materials[key]
+
+    def primitive(self, pos: np.ndarray, faces: np.ndarray, normals: np.ndarray, uvs: np.ndarray, colors: np.ndarray | None) -> dict[str, Any]:
+        small = len(pos) < 65535
+        uv = np.column_stack([uvs[:, 0], 1.0 - uvs[:, 1]]).astype(np.float32)  # glTF puts v = 0 at the top
+        attributes = {
+            "POSITION": self.accessor(pos.astype(np.float32), "VEC3", 5126, 34962, bounds=True),
+            "NORMAL": self.accessor(normals.astype(np.float32), "VEC3", 5126, 34962),
+            "TEXCOORD_0": self.accessor(uv, "VEC2", 5126, 34962),
+        }
+        if colors is not None:
+            attributes["COLOR_0"] = self.accessor(_vertex_colors(colors), "VEC4", 5123, 34962, normalized=True)
+        index = faces.reshape(-1).astype(np.uint16 if small else np.uint32)
+        return {"attributes": attributes, "indices": self.accessor(index, "SCALAR", 5123 if small else 5125, 34963)}
 
     def mesh(self, name: str, mesh: MeshData, mat: Material, tint: tuple[float, ...]) -> int:
         key = (id(mesh), id(mat), tint)
@@ -156,30 +182,73 @@ class _Gltf:
         shape = (id(mesh), id(mat))
         if shape not in self.primitives:
             self.keep.append(mesh)
-            pos, faces, normals, uvs, colors = _render_mesh(mesh, mat)
-            small = len(pos) < 65535
-            uv = np.column_stack([uvs[:, 0], 1.0 - uvs[:, 1]]).astype(np.float32)  # glTF puts v = 0 at the top
-            attributes = {
-                "POSITION": self.accessor(pos.astype(np.float32), "VEC3", 5126, 34962, bounds=True),
-                "NORMAL": self.accessor(normals.astype(np.float32), "VEC3", 5126, 34962),
-                "TEXCOORD_0": self.accessor(uv, "VEC2", 5126, 34962),
-            }
-            if colors is not None:
-                attributes["COLOR_0"] = self.accessor(_vertex_colors(colors), "VEC4", 5123, 34962, normalized=True)
-            index = faces.reshape(-1).astype(np.uint16 if small else np.uint32)
-            self.primitives[shape] = {"attributes": attributes, "indices": self.accessor(index, "SCALAR", 5123 if small else 5125, 34963)}
+            self.primitives[shape] = self.primitive(*_render_mesh(mesh, mat))
         primitive = {**self.primitives[shape], "material": self.material(mat, tint, "COLOR_0" in self.primitives[shape]["attributes"])}
         self.meshes[key] = self.add("meshes", {"name": name, "primitives": [primitive]})
         return self.meshes[key]
 
 
-def _build_gltf(scene: Scene, texture_limit: int | None) -> _Gltf:
+def _node(g: _Gltf, name: str, mesh: MeshData, mat: Material, transform: np.ndarray, tint: tuple[float, ...]) -> int:
+    node: dict[str, Any] = {"name": name, "mesh": g.mesh(name, mesh, mat, tint)}
+    if not np.array_equal(transform, np.eye(4)):
+        node["matrix"] = [float(x) for x in transform.T.reshape(-1)]
+    return g.add("nodes", node)
+
+
+def _merged_nodes(g: _Gltf, scene: Scene) -> list[int]:
+    """One node for the still body and one per moving group, each with one primitive per material.
+
+    See-through parts stay separate so engines can sort them, and big repeats stay instanced.
+    """
+    owner: dict[str, str] = {}
+    pivots: dict[str, np.ndarray] = {}
+    for label, (patterns, pivot) in scene.moving.items():
+        parts, groups = scene.match_names(patterns)
+        for hit in parts + groups:
+            owner.setdefault(hit, label)
+        pivots[label] = scene.pivot_point(pivot)
+    big = {n for n, grp in scene.instances.items() if grp.total_triangles > 20_000 and grp.instance_count > 1}
+    batches: dict[str, dict[tuple[int, bool], list[tuple]]] = {}
+    loose: dict[str, list[int]] = {}
+    base = scene.name if scene.name not in scene.moving else f"{scene.name}_body"
+    for source, name, mesh, mat, m, tint in _sourced(scene):
+        label = owner.get(source, base)
+        shift = np.eye(4)
+        shift[:3, 3] = -pivots.get(label, np.zeros(3))
+        local = shift @ m
+        if source in big or mat.transmission > 0.0 or mat.alpha_mode != "OPAQUE" or mat.base_color[3] * tint[3] < 1.0:
+            loose.setdefault(label, []).append(_node(g, name, mesh, mat, local, tint))
+            continue
+        pos, faces, normals, uvs, colors = _render_mesh(mesh, mat)
+        normals = normals @ np.linalg.inv(local[:3, :3])
+        normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-20)
+        faces = faces if np.linalg.det(local[:3, :3]) >= 0 else faces[:, ::-1]
+        key = (g.material(mat, tint, colors is not None), colors is not None)
+        batches.setdefault(label, {}).setdefault(key, []).append((pos @ local[:3, :3].T + local[:3, 3], faces, normals, uvs, colors))
+    nodes = []
+    for label in [base, *scene.moving]:
+        if label not in batches and label not in loose:
+            continue
+        node: dict[str, Any] = {"name": label}
+        if label in pivots:
+            node["translation"] = [float(x) for x in pivots[label]]
+        primitives = []
+        for (material, tinted), items in batches.get(label, {}).items():
+            pos, faces, normals, uvs, colors = zip(*items)
+            start = np.cumsum([0, *(len(p) for p in pos[:-1])])
+            joined = np.concatenate([f.astype(np.int64) + o for f, o in zip(faces, start)])
+            primitives.append({**g.primitive(np.concatenate(pos), joined, np.concatenate(normals), np.concatenate(uvs), np.concatenate(colors) if tinted else None), "material": material})
+        if primitives:
+            node["mesh"] = g.add("meshes", {"name": label, "primitives": primitives})
+        if label in loose:
+            node["children"] = loose[label]
+        nodes.append(g.add("nodes", node))
+    return nodes
+
+
+def _build_gltf(scene: Scene, texture_limit: int | None, merge: bool = False) -> _Gltf:
     g = _Gltf(texture_limit)
-    for name, mesh, mat, transform, tint in _placed(scene):
-        node: dict[str, Any] = {"name": name, "mesh": g.mesh(name, mesh, mat, tint)}
-        if not np.array_equal(transform, np.eye(4)):
-            node["matrix"] = [float(x) for x in transform.T.reshape(-1)]
-        g.tree["scenes"][0]["nodes"].append(g.add("nodes", node))
+    g.tree["scenes"][0]["nodes"] = _merged_nodes(g, scene) if merge else [_node(g, *item) for item in _placed(scene)]
     if g.used:
         g.tree["extensionsUsed"] = sorted(g.used)
     if not g.tree["scenes"][0]["nodes"]:
@@ -187,8 +256,8 @@ def _build_gltf(scene: Scene, texture_limit: int | None) -> _Gltf:
     return g
 
 
-def write_glb(scene: Scene, path: Path, texture_limit: int | None = None) -> None:
-    g = _build_gltf(scene, texture_limit)
+def write_glb(scene: Scene, path: Path, texture_limit: int | None = None, merge: bool = False) -> None:
+    g = _build_gltf(scene, texture_limit, merge)
     chunks = []
     if g.blob:
         g.tree["buffers"] = [{"byteLength": len(g.blob)}]
@@ -199,8 +268,15 @@ def write_glb(scene: Scene, path: Path, texture_limit: int | None = None) -> Non
     path.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body)
 
 
-def write_gltf(scene: Scene, path: Path, texture_limit: int | None = None) -> None:
-    g = _build_gltf(scene, texture_limit)
+def draw_calls(path: Path) -> int:
+    """Primitives an engine draws for a GLB, before any instancing of its own."""
+    data = path.read_bytes()
+    tree = json.loads(data[20 : 20 + struct.unpack_from("<I", data, 12)[0]])
+    return sum(len(tree["meshes"][n["mesh"]]["primitives"]) for n in tree.get("nodes", []) if "mesh" in n)
+
+
+def write_gltf(scene: Scene, path: Path, texture_limit: int | None = None, merge: bool = False) -> None:
+    g = _build_gltf(scene, texture_limit, merge)
     if g.blob:
         g.tree["buffers"] = [{"byteLength": len(g.blob), "uri": "data:application/octet-stream;base64," + base64.b64encode(g.blob).decode()}]
     path.write_text(json.dumps(g.tree), encoding="utf-8")

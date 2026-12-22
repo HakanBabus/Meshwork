@@ -100,3 +100,13 @@ def test_script_edit_of_equal_length_in_the_same_second_is_seen(tmp_path, monkey
         os.utime(script, (1_700_000_000, 1_700_000_000))
         lo, hi = load_scene_script(script).bounds()
         assert hi[0] - lo[0] == pytest.approx(width)
+
+
+def test_reports_stay_short_in_big_scenes():
+    s = Scene("many")
+    for i in range(60):
+        s.add(f"cube_{i}", box(0.1, 0.1, 0.1), GREY, pos=(i, 0.5 + i, 0))
+    assert len(s.summary(limit=0).splitlines()) == 1
+    assert len(s.summary().splitlines()) == 22 and "cube_59" in s.summary()
+    text = s.audit().to_compact_text()
+    assert len(text.splitlines()) == 14 and "more. Fix these first." in text

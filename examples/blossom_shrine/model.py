@@ -108,7 +108,7 @@ def lantern():
     cap = loft([(Profile2D.ngon(6, r), y) for r, y in ((0.20, 1.245), (0.325, 1.265), (0.330, 1.300), (0.235, 1.355), (0.150, 1.415), (0.085, 1.455))])
     jewel = revolve([(0, 1.45), (0.075, 1.45), (0.082, 1.475), (0.052, 1.495), (0.074, 1.525), (0.070, 1.560), (0.036, 1.592), (0.008, 1.615), (0, 1.618)], segments=24)
     stone = MeshData.combine([hexagon(0.27, 0.10), hexagon(0.215, 0.11, top=0.8).translate(0, 0.095, 0), shaft, hexagon(0.155, 0.075, bevel=0.0, top=1.4).translate(0, 0.855, 0), hexagon(0.222, 0.055).translate(0, 0.928, 0), chamber, cap, jewel])
-    return stone, hexagon(0.128, 0.20, bevel=0.004).translate(0, 1.02, 0)
+    return stone, hexagon(0.128, 0.235, bevel=0.004).translate(0, 0.985, 0)
 
 
 def rope(points, radius, turns):
@@ -237,6 +237,10 @@ def build() -> Scene:
         s.add_instances(f"rocks_{k}" if k else "rocks", procedural_rock(1.0, seed=3 + 5 * k, material=granite), [mat4_trs(pos=(x, float(ground(x, z)) - 0.10 * q, z), rot=(0, 71 * i + 20, 0), scale=q) for i, (x, z, q) in enumerate(places)])
     s.add_instances("bushes", procedural_bush(0.42, seed=6), [mat4_trs(pos=(x, float(ground(x, z)) - 0.02, z), rot=(0, 90 * i, 0), scale=q) for i, (x, z, q) in enumerate(((-2.35, -0.55, 1.0), (-1.62, -2.65, 1.1), (2.95, -0.35, 0.8), (-2.95, 0.65, 0.7)))])
     petal = MeshData(np.array([[0, 0, 0], [0.034, 0.004, 0], [0.018, 0.007, -0.012], [0.018, 0.007, 0.012]]), np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])).fix_winding()
-    drops = np.array([p for p in rng.normal((1.2, -0.3), (1.45, 1.45), (1600, 2)) if math.hypot(*p) < 3.5 and not (abs(p[0]) < 1.12 and p[1] < -0.05)])[:760]
-    s.add_instances("petals", [("petal", petal, mat_solid("petal", (0.97, 0.76, 0.82), roughness=0.7))], [mat4_trs(pos=(x, float(ground(x, z)) + (0.05 if abs(x) < 0.45 and z > -0.4 else 0.006), z), rot=(0, float(rng.uniform(0, 360)), 0), scale=float(rng.uniform(1.3, 2.3))) for x, z in drops])
+    drops = np.array([p for p in rng.normal((1.2, -0.3), (1.45, 1.45), (1600, 2)) if math.hypot(*p) < 3.5 and not (abs(p[0]) < 1.12 and p[1] < -0.05)])
+    taken = ((-1.268, 1.75, 0.27), (1.268, 1.75, 0.27), (-1.28, 0.42, 0.30), (1.28, 0.42, 0.30), (2.05, -1.55, 0.30))  # torii bases, lanterns, trunk
+    drops = [p for p in drops if all(math.hypot(p[0] - x, p[1] - z) > r for x, z, r in taken)][:760]
+    others = [n for n in s.parts if n not in ("island", "path_stones")]
+    petal_y = [s.raycast((x, 9, z), (0, -1, 0), ignore=others)["point"][1] + 0.001 for x, z in drops]
+    s.add_instances("petals", [("petal", petal, mat_solid("petal", (0.97, 0.76, 0.82), roughness=0.7))], [mat4_trs(pos=(x, h, z), rot=(0, float(rng.uniform(0, 360)), 0), scale=float(rng.uniform(1.3, 2.3))) for (x, z), h in zip(drops, petal_y)])
     return s

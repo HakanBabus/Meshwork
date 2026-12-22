@@ -410,7 +410,7 @@ def build() -> Scene:
     add("basket_band", torus(0.217, 0.008, major_segs=72), leather, (kx, F + 0.14, kz))
     for i, (m, dx, dz, a) in enumerate([(olive, -0.075, 0.0, 12), (cream, 0.075, -0.01, -10), (terra, 0.0, 0.085, 4)]):
         roll = cylinder(0.072, 0.50, bevel=0.028, bevel_segs=4).rotate(a * 0.5, 0, a)
-        at = (kx + dx, F + 0.29 + 0.02 * i, kz + dz)
+        at = (kx + dx, F + 0.28 + 0.02 * i, kz + dz)
         add(f"basket_roll_{i}", roll, m, at)
         coil = [(float((0.008 + 0.056 * u) * np.cos(u * 5.5 * np.pi)), 0.249,
                  float((0.008 + 0.056 * u) * np.sin(u * 5.5 * np.pi))) for u in np.linspace(0, 1, 40)]

@@ -95,7 +95,7 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
   procedural_rock(size=1.0, seed=3, material=None)
   Each returns [(name, MeshData, Material), ...]: loop over it with scene.add, or pass it to add_instances / scatter_on_terrain. Lower detail for forests.""",
     "sockets": """SCENE, SOCKETS, MATING & HARDWARE INSTANCING
-  scene.add(name, mesh, material=None, pos=(0,0,0), rot=(0,0,0), scale=1.0, parent=None, tags=(), allow_overlap_with=())
+  scene.add(name, mesh, material=None, pos=(0,0,0), rot=(0,0,0), scale=1.0, parent=None, tags=(), allow_overlap_with=(), replace=False)  # a name works once; tags={"floating_ok"} for things meant to hover
   scene.attach(child, child_socket, target, target_socket, offset=(0,0,0), twist_deg=0.0, embed=0.0, allow_overlap=True)
   scene.seat_on(part, target=None, x=None, z=None, sink=0.0, align_normal=0.0)
   scene.align(part, target, axis="y", mode="center"|"flush_min"|"flush_max"|"above"|"below", gap=0.0)
@@ -125,6 +125,9 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
    `scene.render_camera("pov.png", eye=(x,y,z), target=(x,y,z), fov=48.0, lighting="studio", label="POV", hide=None)`
    `scene.render_tour("tour.png", shots=[{"label":"...", "eye":(x,y,z), "target":(x,y,z), "fov":48.0, "hide":[...]}], cols=2, tile_size=(800,580), lighting="studio")`
 3. Export, Viewer & Exported-GLB Topology Check:
+   forge ships parts joined by material (few draw calls). Name what moves and it stays its own node, turning about its pivot:
+   `scene.movable("crank", "crank_*", pivot="crank_axle")`           # pivot = a part (its centre) or (x, y, z)
+   `scene.export("m.glb", merge=True)` does the same by hand; without `merge` every part stays separate.
    `scene.export("output/model.glb")` | `write_html_viewer("output/model.glb", "output/model.html", title="Model")`
    `inspect_mesh_file("output/model.glb")` | CLI: `uv run meshwork repair broken.glb --out fixed.glb [--solid]`""",
     "examples": """SHOWCASE SCRIPTS IN `examples/` (Reference only — build your own fresh design!)

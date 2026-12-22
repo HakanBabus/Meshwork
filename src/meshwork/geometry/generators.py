@@ -45,6 +45,11 @@ def extrude(
 ) -> MeshData:
     """Extrude any 2D Profile2D (including concave shapes and holes) along +Y."""
     h = float(height)
+    if not math.isfinite(h) or h == 0.0:
+        raise ValueError(f"extrude: height must not be zero, got {height}.")
+    if h < 0.0:  # the same solid, reaching down from Y = 0
+        flipped = extrude(profile, -h, bevel, bevel_segs, twist_deg, scale_top, steps, center_y)
+        return flipped if center_y else flipped.translate(0.0, h, 0.0)
     y0 = -h * 0.5 if center_y else 0.0
     y1 = h * 0.5 if center_y else h
 
@@ -175,6 +180,8 @@ def revolve(
     pts = np.asarray(profile_rz, dtype=np.float64).reshape(-1, 2)
     if len(pts) < 2:
         raise ValueError("revolve requires at least 2 (radius, y) points")
+    if not np.isfinite(pts).all() or pts[:, 0].min() < -1e-9 or pts[:, 0].max() <= 0.0:
+        raise ValueError(f"revolve: points are (radius, y) with radius >= 0, got radii from {pts[:, 0].min():.4g} to {pts[:, 0].max():.4g}.")
     segs = max(int(segments), 6)
     full = abs(angle_deg - 360.0) < 1e-4
     closed = full and len(pts) > 3 and bool(np.allclose(pts[0], pts[-1])) and float(pts[:, 0].min()) > 0.0

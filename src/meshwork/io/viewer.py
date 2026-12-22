@@ -60,6 +60,7 @@ _VIEWER_TEMPLATE = """<!DOCTYPE html>
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const GLB_B64 = "__GLB_BASE64__";
 const scene = new THREE.Scene();
@@ -70,26 +71,33 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffe
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-// Studio 3-point + hemisphere light rig
-const hemi = new THREE.HemisphereLight(0xdce8ff, 0x3b332b, 0.9);
-scene.add(hemi);
-const key = new THREE.DirectionalLight(0xfff5e4, 2.4);
+// A softly lit room to reflect: without one, metals render almost black
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.85;
+
+// Three-point rig on top, for direction and shadows
+const key = new THREE.DirectionalLight(0xfff5e4, 1.8);
 key.position.set(6, 10, 8);
 key.castShadow = true;
 scene.add(key);
-const fill = new THREE.DirectionalLight(0xb8d4ff, 0.95);
+const fill = new THREE.DirectionalLight(0xb8d4ff, 0.4);
 fill.position.set(-7, 5, 4);
 scene.add(fill);
-const rim = new THREE.DirectionalLight(0xffe1c6, 1.1);
+const rim = new THREE.DirectionalLight(0xffe1c6, 0.8);
 rim.position.set(-3, 6, -9);
 scene.add(rim);
+
+// Parts joined by material arrive as `body_1`, `body_2`: name those by their material instead
+const label = (obj) => obj.parent && obj.parent !== rootObj && obj.parent.isGroup && obj.material.name
+  ? `${obj.parent.name} · ${obj.material.name}` : obj.name || 'mesh';
 
 let grid = null, rootObj = null, center = new THREE.Vector3(), radius = 1.0, wireOn = false;
 
@@ -111,7 +119,7 @@ new GLTFLoader().parse(raw.buffer, '', (gltf) => {
       cb.type = 'checkbox'; cb.checked = true;
       cb.onchange = () => { obj.visible = cb.checked; };
       row.appendChild(cb);
-      row.appendChild(document.createTextNode(obj.name || 'mesh'));
+      row.appendChild(document.createTextNode(label(obj)));
       partsEl.appendChild(row);
     }
   });
@@ -119,6 +127,13 @@ new GLTFLoader().parse(raw.buffer, '', (gltf) => {
   const size = box.getSize(new THREE.Vector3());
   box.getCenter(center);
   radius = Math.max(size.length() * 0.5, 0.1);
+  key.position.copy(center).addScaledVector(new THREE.Vector3(6, 10, 8).normalize(), radius * 3);
+  key.target.position.copy(center);
+  scene.add(key.target);
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.normalBias = radius * 0.004;
+  Object.assign(key.shadow.camera, { left: -radius, right: radius, top: radius, bottom: -radius, near: radius, far: radius * 5 });
+  key.shadow.camera.updateProjectionMatrix();
   grid = new THREE.GridHelper(Math.max(radius * 4, 2), 20, 0x475569, 0x263042);
   grid.position.y = box.min.y;
   scene.add(grid);

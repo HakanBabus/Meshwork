@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
+import io
 import json
 import math
 import tempfile
 import time
-import traceback
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 try:
     from mcp.server.mcpserver import MCPServer as _MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:
+    from mcp.server.fastmcp.exceptions import ToolError  # type: ignore[no-redef]
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 
 import meshwork as mw
 
 from .docs_catalog import get_docs
-from .forge import run_forge
+from .forge import explain, run_forge
 from .io.viewer import write_html_viewer
 from .scene.scene import Scene
 
@@ -131,10 +137,9 @@ class SessionManager:
             st.namespace = {k: v for k, v in ns.items() if not k.startswith("__")}
             st.checkpoint(previous)
             st.revision += 1
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             st.restore(previous)
-            tb = traceback.format_exc().splitlines()[-4:]
-            return f"ERROR (rolled back to rev {st.revision}): {exc}\n" + "\n".join(tb)
+            return f"ERROR (rolled back to rev {st.revision})\n" + "\n".join(explain(exc, f"<meshwork:{session}>", code))
 
         ms = (time.perf_counter() - t0) * 1000.0
         header = f"OK rev={st.revision} ({ms:.0f}ms)"
@@ -325,17 +330,39 @@ class SessionManager:
 
 
 _MANAGER = SessionManager()
-mcp = _MCPServer("meshwork")
+mcp = _MCPServer(
+    "meshwork",
+    instructions="Builds finished 3D models. Start with `forge`. Tool output is for you: never paste or retell logs, scores, or JSON to the user. Give short, plain sentences about the model, then the picture and the files.",
+)
+
+# OpenGL belongs to the thread that created it, and sessions are not thread-safe. So all work runs on this one thread, in order.
+_ENGINE = ThreadPoolExecutor(max_workers=1, thread_name_prefix="meshwork")
+
+
+async def _run(job: Callable[..., str], *args: Any, **kwargs: Any) -> str:
+    """Run one tool call on the engine thread. Errors reach the agent as text, and prints never touch the protocol."""
+
+    def work() -> str:
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said):
+                out = job(*args, **kwargs)
+        except (Exception, SystemExit) as exc:
+            raise ToolError("\n".join(explain(exc))) from exc
+        text = said.getvalue().strip()
+        return f"{out}\nPRINTED: {text[:600]}{'...' if len(text) > 600 else ''}" if text else out
+
+    return await asyncio.get_running_loop().run_in_executor(_ENGINE, work)
 
 
 @mcp.tool()
-def scene_run(code: str, session: str = "default", mode: str = "replace", auto_audit: bool = True, strict: bool = False) -> str:
+async def scene_run(code: str, session: str = "default", mode: str = "replace", auto_audit: bool = True, strict: bool = False) -> str:
     """Execute Meshwork Python (`replace` or `patch`). Strict mode also rolls back scene edits on audit warnings or errors."""
-    return _MANAGER.run_code(code=code, session=session, mode=mode, auto_audit=auto_audit, strict=strict)
+    return await _run(_MANAGER.run_code, code=code, session=session, mode=mode, auto_audit=auto_audit, strict=strict)
 
 
 @mcp.tool()
-def scene_inspect(
+async def scene_inspect(
     action: str = "summary",
     target: str = "",
     target_b: str = "",
@@ -343,11 +370,11 @@ def scene_inspect(
     session: str = "default",
 ) -> str:
     """Deep spatial inspection: summary | audit | critique | contacts | part | instances | region | raycast | sockets | measure."""
-    return _MANAGER.inspect(action=action, target=target, target_b=target_b, params=params, session=session)
+    return await _run(_MANAGER.inspect, action=action, target=target, target_b=target_b, params=params, session=session)
 
 
 @mcp.tool()
-def scene_render(
+async def scene_render(
     mode: str = "pbr",
     layout: str = "2x2",
     lighting: str = "studio",
@@ -366,7 +393,8 @@ def scene_render(
     session: str = "default",
 ) -> str:
     """Render HD GPU visual checks: pbr | part_id | wireframe | xray | closeup | isolate | catalog | slice | minimap | hero | camera | tour | photo (path traced, final quality). Lighting: studio, studio_dark, studio_white, daylight, overcast, golden_hour, evening, night_stadium."""
-    return _MANAGER.render(
+    return await _run(
+        _MANAGER.render,
         mode=mode,
         layout=layout,
         lighting=lighting,
@@ -387,32 +415,32 @@ def scene_render(
 
 
 @mcp.tool()
-def scene_edit(
+async def scene_edit(
     action: str,
     part: str = "",
     params: dict[str, Any] | None = None,
     session: str = "default",
 ) -> str:
     """Surgical scene edit without rewriting code: move | rotate | attach | seat_on | material | delete | ground_all | undo | redo."""
-    return _MANAGER.edit(action=action, part=part, params=params, session=session)
+    return await _run(_MANAGER.edit, action=action, part=part, params=params, session=session)
 
 
 @mcp.tool()
-def scene_export(out_path: str, write_viewer: bool = False, session: str = "default", strict: bool = False) -> str:
+async def scene_export(out_path: str, write_viewer: bool = False, session: str = "default", strict: bool = False) -> str:
     """Export the scene (.glb/.gltf/.obj/.stl/.ply/.3mf/.usdz/.step). Strict mode blocks output on audit warnings or errors."""
-    return _MANAGER.export(out_path=out_path, write_viewer=write_viewer, session=session, strict=strict)
+    return await _run(_MANAGER.export, out_path=out_path, write_viewer=write_viewer, session=session, strict=strict)
 
 
 @mcp.tool()
-def scene_docs(topic: str = "overview") -> str:
+async def scene_docs(topic: str = "overview") -> str:
     """On-demand API & high-craft reference: overview | craft | primitives | curves | modifiers | materials | kits | sockets | terrain | control | examples."""
-    return get_docs(topic)
+    return await _run(get_docs, topic)
 
 
 @mcp.tool()
-def forge(directory: str) -> str:
+async def forge(directory: str) -> str:
     """Start here for a finished model. Checks one build folder gate by gate and returns the single NEXT step. Call until SHIPPED."""
-    return run_forge(directory)[1]
+    return (await _run(lambda: run_forge(directory)[1]))
 
 
 def main() -> None:

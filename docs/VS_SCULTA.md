@@ -9,7 +9,7 @@ Sculta figures below come from its own README. We have not benchmarked the two a
 | Best at | CAD-like parts, format conversion, tiny deployments | Finished, textured assets and whole scenes |
 | Runtime | Rust binary, about 1.7 MB; also WebAssembly | Python 3.11+; 68 MB core install |
 | Speed | About 15 ms for its 8-model suite | About 3 s from script to textured GLB for the arcade cabinet; around a minute for a final 1600×1000 image on a laptop RTX 3050 |
-| GPU | Not needed | OpenGL 3.3 for previews, 4.3 for path tracing |
+| GPU | Not needed | Recommended. Renders need OpenGL 3.3, or 4.3 for path tracing; software OpenGL works but is slower |
 | Language | Its own pipe language | Plain Python |
 | Formats | 20, including STEP | 8 written: GLB, glTF, USDZ, OBJ, STL, PLY, 3MF, STEP (flat facets, not smooth CAD surfaces) |
 | Final image | Studio preview from a CPU renderer | GPU path tracer with glass, clearcoat, area lights, and sky |
@@ -21,7 +21,7 @@ Sculta figures below come from its own README. We have not benchmarked the two a
 ## Pick Sculta when
 
 - you need a bracket, flange, or enclosure in milliseconds
-- it has to run in a browser, a small container, or a machine without a GPU
+- it has to run in a browser or a small container, or render quickly without a GPU
 - you need a format Meshwork does not write, or you import FBX, DAE, or VOX
 - the token cost of each call matters more than the final look
 

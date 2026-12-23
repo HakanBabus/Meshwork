@@ -68,7 +68,7 @@ Then you get `model.glb`, two LODs for game assets, a browser viewer, and a fini
 
 ## Start
 
-You need [uv](https://docs.astral.sh/uv/) and a GPU with OpenGL 4.3 for final images (3.3 is enough for previews).
+You need [uv](https://docs.astral.sh/uv/) and OpenGL 4.3 for path-traced images (3.3 is enough for previews). Without a GPU, software OpenGL such as Mesa works too, just slower.
 
 ```bash
 git clone https://github.com/HakanBabus/Meshwork.git
@@ -165,13 +165,24 @@ Parts join by named sockets, so the agent isn't guessing coordinates. Underneath
 | **Light** | eight presets, and every lamp in the scene really lights it |
 | **Scale** | hardware instancing for tens of thousands of copies |
 
-## Is it for you?
+## Blender vs Sculta vs Meshwork
 
-**Yes**, if you want game props, product shots, rooms, or environments from an agent, with textures and lighting included.
+| | Blender | [Sculta](https://github.com/wrong-nebula/sculta) | **Meshwork** |
+| :-- | :-- | :-- | :-- |
+| **Built for** | artists, with an app to work in | agents making CAD-style parts | **agents making finished assets and scenes** |
+| **The agent writes** | `bpy` scripts | its own pipe language | **plain Python** |
+| **Stops unfinished work** | no | strict geometry checks and lint | **six gates, with at least two visual reviews** |
+| **Textures** | full node editor, painting, baking | colour, metal, and roughness values | **procedural wood, leather, fabric, stone, and drawn artwork** |
+| **Final image** | Cycles and EEVEE | quick CPU preview | **built-in GPU path tracer** |
+| **Terrain and trees** | yes, by hand or with add-ons | in a separate tool | **built in** |
+| **Game LODs** | set up yourself | decimate yourself | **two, made automatically** |
+| **Characters and animation** | ✅ the best choice here | in a separate tool | ❌ |
+| **STEP for CAD** | ❌ without an add-on | ✅ exact curves | flat facets only |
+| **Install** | about 950 MB | ✅ about 1.7 MB | 68 MB |
+| **Works without a GPU** | yes, slower | ✅ yes | yes, slower, with software OpenGL |
+| **License** | GPL | GPL-3.0 | **MIT** |
 
-**Not yet**, if you need sculpted characters, rigging, or animation. Use Blender.
-
-**Maybe not**, if you need CAD parts with exact curved surfaces in milliseconds. [Sculta](https://github.com/wrong-nebula/sculta) suits that better; see the [honest comparison](docs/VS_SCULTA.md).
+<sub>Sculta's details and Blender's install size come from Sculta's README. We haven't benchmarked the three against each other. More in [Meshwork and Sculta](docs/VS_SCULTA.md).</sub>
 
 ## More
 

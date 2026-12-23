@@ -68,7 +68,7 @@ Sonunda `model.glb`, oyun objeleri için iki LOD, tarayıcıda açılan bir gör
 
 ## Başla
 
-[uv](https://docs.astral.sh/uv/) ve son görseller için OpenGL 4.3 destekli bir ekran kartı gerekir (önizlemeye 3.3 yeter).
+[uv](https://docs.astral.sh/uv/) ve ışın izlemeli görseller için OpenGL 4.3 gerekir (önizlemeye 3.3 yeter). Ekran kartı yoksa Mesa gibi yazılımsal OpenGL ile de çalışır, yalnızca daha yavaş olur.
 
 ```bash
 git clone https://github.com/HakanBabus/Meshwork.git
@@ -165,13 +165,24 @@ Parçalar adlandırılmış yuvalarla birleşir, ajan koordinat tahmin etmez. Al
 | **Işık** | sekiz hazır ayar; sahnedeki her lamba ortamı gerçekten aydınlatır |
 | **Ölçek** | on binlerce kopya için donanım örneklemesi |
 
-## Sana göre mi?
+## Blender vs Sculta vs Meshwork
 
-**Evet**, bir ajandan dokusu ve ışığı hazır oyun objesi, ürün görseli, oda ya da ortam istiyorsan.
+| | Blender | [Sculta](https://github.com/wrong-nebula/sculta) | **Meshwork** |
+| :-- | :-- | :-- | :-- |
+| **Kimin için** | uygulamada elle çalışan sanatçılar | CAD tarzı parça yapan ajanlar | **bitmiş model ve sahne yapan ajanlar** |
+| **Ajan ne yazar** | `bpy` betikleri | kendine özgü bir dil | **düz Python** |
+| **Yarım işi durdurur mu** | hayır | sıkı geometri kontrolü ve lint | **altı kapı, en az iki görsel inceleme** |
+| **Doku** | tam düğüm editörü, boyama, baking | renk, metallik ve pürüzlülük değerleri | **prosedürel ahşap, deri, kumaş, taş ve çizimler** |
+| **Final görsel** | Cycles ve EEVEE | hızlı CPU önizlemesi | **yerleşik GPU ışın izleyici** |
+| **Arazi ve ağaç** | var, elle ya da eklentiyle | ayrı bir araçta | **yerleşik** |
+| **Oyun için LOD** | kendin kurarsın | kendin sadeleştirirsin | **iki tane, otomatik** |
+| **Karakter ve animasyon** | ✅ bu işin en iyisi | ayrı bir araçta | ❌ |
+| **CAD için STEP** | ❌ eklentisiz yok | ✅ kesin eğriler | yalnızca düz yüzeyler |
+| **Kurulum** | yaklaşık 950 MB | ✅ yaklaşık 1,7 MB | 68 MB |
+| **GPU'suz çalışır mı** | evet, daha yavaş | ✅ evet | evet, daha yavaş, yazılımsal OpenGL ile |
+| **Lisans** | GPL | GPL-3.0 | **MIT** |
 
-**Henüz değil**, yontulmuş karakter, iskelet ya da animasyon gerekiyorsa. Blender kullan.
-
-**Belki değil**, milisaniyeler içinde, eğrileri matematiksel olarak kesin CAD parçaları gerekiyorsa. O işe [Sculta](https://github.com/wrong-nebula/sculta) daha uygun; [dürüst karşılaştırmaya](docs/VS_SCULTA.md) bak.
+<sub>Sculta bilgileri ve Blender'ın kurulum boyutu Sculta'nın README'sinden. Üçünü birbiriyle kıyaslayan bir ölçüm yapmadık. Ayrıntılar: [Meshwork ve Sculta](docs/VS_SCULTA.md).</sub>
 
 ## Devamı
 

@@ -4,7 +4,24 @@ Meshwork ships a **7-tool MCP server** (`forge`, `scene_run`, `scene_inspect`, `
 
 ## MCP Client Configuration (Claude Code / Cursor / Antigravity / Windsurf)
 
-Add this entry to your MCP config (`mcp_config.json` / `.mcp.json`), replacing `/path/to/meshwork` with your local clone path:
+Add one of these to your MCP config (`mcp_config.json` / `.mcp.json`). Both need [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+Without a clone:
+
+```json
+{
+  "mcpServers": {
+    "meshwork": {
+      "command": "uvx",
+      "args": ["--from", "meshwork[mcp] @ git+https://github.com/HakanBabus/Meshwork", "meshwork-mcp"]
+    }
+  }
+}
+```
+
+The first start downloads the packages, so start the server once in a terminal if your client times out.
+
+From a clone, with your own path in place of `/path/to/meshwork`:
 
 ```json
 {

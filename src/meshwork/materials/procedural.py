@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import functools
 import json
+import os
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
@@ -35,17 +38,12 @@ def _tileable_fbm(u: np.ndarray, v: np.ndarray, freq: float, octaves: int = 4, s
 def height_to_normal(height: np.ndarray, strength: float = 2.5) -> np.ndarray:
     """Convert [0, 1] heightfield to tangent-space RGB uint8 normal map via periodic Sobel filter."""
     h = np.asarray(height, dtype=np.float64)
-    # Periodic roll gradients so normal maps tile with zero seam!
-    dx = (
-        np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)
-        + 0.5 * (np.roll(np.roll(h, -1, axis=0), -1, axis=1) - np.roll(np.roll(h, -1, axis=0), 1, axis=1))
-        + 0.5 * (np.roll(np.roll(h, 1, axis=0), -1, axis=1) - np.roll(np.roll(h, 1, axis=0), 1, axis=1))
-    ) * 0.5 * float(strength)
-    dy = (
-        np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)
-        + 0.5 * (np.roll(np.roll(h, -1, axis=0), -1, axis=1) - np.roll(np.roll(h, 1, axis=0), -1, axis=1))
-        + 0.5 * (np.roll(np.roll(h, -1, axis=0), 1, axis=1) - np.roll(np.roll(h, 1, axis=0), 1, axis=1))
-    ) * 0.5 * float(strength)
+    # Periodic Sobel, so normal maps tile without a seam. Smoothing across comes after the difference along.
+    along_x = np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)
+    along_y = np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)
+    half = 0.5 * float(strength)
+    dx = (along_x + 0.5 * (np.roll(along_x, -1, axis=0) + np.roll(along_x, 1, axis=0))) * half
+    dy = (along_y + 0.5 * (np.roll(along_y, -1, axis=1) + np.roll(along_y, 1, axis=1))) * half
     nx = -dx
     ny = -dy
     nz = np.ones_like(h)
@@ -74,6 +72,11 @@ def _streaks(u: np.ndarray, v: np.ndarray, across: int, along: int, seed: int) -
 
 
 def _gen_wood(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    albedo, mr, height = _wood_layers(size, params)
+    return albedo, mr, height_to_normal(height, strength=0.9)
+
+
+def _wood_layers(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Flat-sawn timber: growth rings drifting along `v`, with fine fibres and open pores."""
     u, v = _grid(size)
     c1 = np.array(params.get("light", [0.64, 0.45, 0.27]), dtype=np.float64)
@@ -83,18 +86,21 @@ def _gen_wood(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray
     seed = int(params.get("seed", 11))
     fine = int(params.get("fine", 1))  # larger for tiles that span several boards
 
-    drift = _streaks(u, v, 3 * fine, 2, seed) * 1.5 + _streaks(u, v, 9, 3, seed + 3) * 0.35
+    layers = ((3 * fine, 2, 0), (9, 3, 3), (90 * fine, 3 * fine, 19), (210 * fine, 7 * fine, 23), (260 * fine, 22 * fine, 29))
+    with ThreadPoolExecutor(min(len(layers), os.cpu_count() or 1)) as pool:
+        wide, narrow, coarse, thin, pore = pool.map(lambda k: _streaks(u, v, k[0], k[1], seed + k[2]), layers)
+    drift = wide * 1.5 + narrow * 0.35
     phase = (u * rings + drift) % 1.0
     ring = np.where(phase < 0.82, (phase / 0.82) ** 2.2, 1.0 - (phase - 0.82) / 0.18)  # slow earlywood, abrupt latewood
-    fibre = _streaks(u, v, 90 * fine, 3 * fine, seed + 19) * 0.6 + _streaks(u, v, 210 * fine, 7 * fine, seed + 23) * 0.4
-    pores = np.clip(_streaks(u, v, 260 * fine, 22 * fine, seed + 29) * 3.0 - 0.95, 0.0, 1.0)
+    fibre = coarse * 0.6 + thin * 0.4
+    pores = np.clip(pore * 3.0 - 0.95, 0.0, 1.0)
     tone = _tileable_fbm(u, v, freq=2.0, octaves=2, seed=seed + 31)
 
     dark = np.clip(0.62 * ring + 0.35 * fibre + 0.28 * tone + 0.12, 0.0, 1.0)
     albedo = (c1 * (1.0 - dark[..., None]) + c2 * dark[..., None]) * (1.0 - 0.45 * pores[..., None])
     r_map = np.clip(rough + 0.10 * dark + 0.22 * pores - 0.05, 0.2, 0.95)
     height = 0.5 - 0.20 * ring + 0.10 * fibre - 0.5 * pores
-    return _to_u8_rgb(albedo), _pack_mr(r_map, np.zeros_like(r_map)), height_to_normal(height, strength=0.9)
+    return _to_u8_rgb(albedo), _pack_mr(r_map, np.zeros_like(r_map)), height
 
 
 def _gen_forged_metal(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -329,7 +335,7 @@ def _gen_fabric(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarr
 def _gen_planks(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Floorboards along `v`: each board is cut from a different place in the timber, with staggered end joints."""
     boards = int(params.get("boards", 8))
-    wood, mr, _ = _gen_wood(size, {**params, "rings": 34.0, "fine": 3})
+    wood, mr, _ = _wood_layers(size, {**params, "rings": 34.0, "fine": 3})
     mean = wood.reshape(-1, 3).mean(axis=0)
     wood = np.minimum(mean * 1.12 + (wood - mean) * 0.6, 255.0)  # boards at room scale read calmer than a close-up of timber
     height = mr[..., 1].astype(np.float64) / 255.0
@@ -389,6 +395,14 @@ def synthesize_pbr_maps(
     """Return cached (albedo_u8, metallic_roughness_u8, normal_u8) uint8 RGB arrays of shape (size, size, 3)."""
     p_json = json.dumps(params or {}, sort_keys=True)
     return _generate_cached(kind, int(size), p_json)
+
+
+def warm_textures(materials: Iterable[Any]) -> None:
+    """Make the textures of many materials at once. NumPy works outside the interpreter lock, so threads help."""
+    jobs = {(m.procedural, int(m.texture_size), json.dumps(m.proc_params or {}, sort_keys=True)) for m in materials if m.procedural and m.custom_textures is None}
+    if len(jobs) > 1:
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            list(pool.map(lambda job: _generate_cached(*job), sorted(jobs)[:64]))
 
 
 def arrays_to_pil(albedo: np.ndarray, mr: np.ndarray, normal: np.ndarray) -> tuple[Image.Image, Image.Image, Image.Image]:

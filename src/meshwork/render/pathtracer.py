@@ -17,6 +17,7 @@ from PIL import Image
 from ..core.math3d import Vec3Like, as_vec3, normalize
 from ..core.mesh import MeshData
 from ..materials.pbr import Material
+from ..materials.procedural import warm_textures
 from ..scene.scene import Scene
 from .bvh import build_bvh, pack_nodes
 from .context import get_context
@@ -201,6 +202,8 @@ class PathTracer:
         world_max: list[np.ndarray] = []
         lights: list[np.ndarray] = []
 
+        draws = list(draws)
+        warm_textures(mat for _, mat, _, _ in draws)
         for mesh, mat, xf, tint in draws:
             verts, faces, normals, uvs, vcol = mesh.prepare_for_render()
             if len(faces) == 0:

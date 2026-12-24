@@ -15,6 +15,7 @@ from .scene import Scene
 
 PASS_SCORE = 80
 _CAPS = {"RAW_BOX": 30, "FACETED": 25, "DETAIL": 30, "MATERIALS": 12, "TEXTURE_SCALE": 16, "Z_FIGHT": 24}
+RULES = tuple(_CAPS)
 
 
 @dataclass

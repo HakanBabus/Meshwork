@@ -20,6 +20,7 @@ from ..core.math3d import (
 )
 from ..core.mesh import MeshData
 from ..materials.pbr import Material
+from ..materials.procedural import warm_textures
 from ..scene.scene import Scene
 from .context import get_context
 
@@ -751,8 +752,12 @@ class HeadlessGPURenderer:
     ) -> tuple[list[Image.Image], list[tuple[str, tuple[float, float, float], int]]]:
         """Hardware-instanced HDR PBR + Optical Bloom multi-view render pass."""
         self._release_textures()
+        for name in (lighting, *(str(v["lighting"]) for v in views if v.get("lighting"))):
+            if name not in LIGHTING_PRESETS:
+                raise ValueError(f"Unknown lighting '{name}'. Use one of: {', '.join(LIGHTING_PRESETS)}")
+        preset = LIGHTING_PRESETS[lighting]
+        warm_textures(scene.materials())
         batches, legend = self._prepare_scene_batches(scene, hide=hide, solo=solo)
-        preset = LIGHTING_PRESETS.get(lighting, LIGHTING_PRESETS["studio"])
 
         bmin, bmax = scene.bounds()
         s_center = (bmin + bmax) * 0.5

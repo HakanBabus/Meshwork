@@ -125,5 +125,7 @@ def csg_slice(mesh: MeshData, normal: Vec3Like = (0.0, 1.0, 0.0), offset: float 
     """Trim mesh keeping the half-space where dot(p, normal) <= offset."""
     n = normalize(as_vec3(normal))
     man = _to_manifold(mesh)
-    trimmed = man.trim_by_plane(n.tolist(), float(offset))
+    trimmed = man.trim_by_plane((-n).tolist(), -float(offset))  # Manifold keeps the side the normal points to
+    if trimmed.is_empty():
+        raise ValueError(f"csg_slice removed the entire mesh: nothing lies below offset {offset} along {n.round(3).tolist()}.")
     return _from_manifold(trimmed, template=mesh)

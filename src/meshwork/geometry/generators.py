@@ -161,9 +161,34 @@ def extrude(
     _cap_station(len(stations) - 1, flip=True)
 
     mesh = MeshData(all_verts, np.asarray(faces_list, dtype=np.int32), crease_angle=38.0, uv_mode="box").fix_winding()
-    mesh.sockets["bottom"] = make_socket("bottom", [0.0, y0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0])
-    mesh.sockets["top"] = make_socket("top", [0.0, y1, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
+    # Sockets sit on the profile origin. A profile drawn away from its origin gets them on its own middle instead.
+    lo, hi = profile.points.min(axis=0), profile.points.max(axis=0)
+    x, z = (0.0, 0.0) if np.all((lo <= 1e-9) & (hi >= -1e-9)) else (lo + hi) / 2.0
+    turn = math.radians(twist_deg)
+    top_x, top_z = scale_top * (x * math.cos(turn) - z * math.sin(turn)), scale_top * (x * math.sin(turn) + z * math.cos(turn))
+    mesh.sockets["bottom"] = make_socket("bottom", [x, y0, z], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0])
+    mesh.sockets["top"] = make_socket("top", [top_x, y1, top_z], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0])
     return mesh
+
+
+def _revolve_part(pts: np.ndarray, segments: int, angle_deg: float, crease_angle: float) -> MeshData:
+    """A slice of a lathe shape, closed by its flat section at both ends. An open profile is closed along the axis."""
+    ring = pts[:-1] if np.allclose(pts[0], pts[-1]) else np.vstack([pts, [[0.0, pts[-1, 1]], [0.0, pts[0, 1]]]])
+    ring = np.where(np.abs(ring) < 1e-9 * np.ptp(pts, axis=0).max(), 0.0, ring)
+    section = Profile2D(ring).points  # counter-clockwise, without repeated points
+    n = len(section)
+    angles = np.radians(np.linspace(0.0, angle_deg, max(math.ceil(segments * abs(angle_deg) / 360.0), 3) + 1))
+    r, y = section[:, 0], section[:, 1]
+    verts = np.stack([np.outer(np.cos(angles), r), np.broadcast_to(y, (len(angles), n)), np.outer(np.sin(angles), r)], axis=-1).reshape(-1, 3)
+    index = np.arange(len(verts)).reshape(len(angles), n)
+    index[:, r == 0.0] = index[0, r == 0.0]  # points on the axis do not move
+    a, b = index[:-1], index[1:]
+    a1, b1 = np.roll(a, -1, axis=1), np.roll(b, -1, axis=1)
+    walls = np.concatenate([np.stack([a, b1, b], axis=-1).reshape(-1, 3), np.stack([a, a1, b1], axis=-1).reshape(-1, 3)])
+    caps = triangulate_rings([section])
+    faces = np.concatenate([walls, index[0][caps][:, ::-1], index[-1][caps]])
+    faces = faces[(faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])]
+    return MeshData(verts, faces.astype(np.int32), crease_angle=crease_angle, uv_mode="box").fix_winding()
 
 
 def revolve(
@@ -176,14 +201,22 @@ def revolve(
     """Lathe a sequence of (radius, y) points around the Y axis with exact single-vertex axis poles (zero degenerate tris!).
 
     A profile whose last point repeats the first is a closed section: it makes a ring, with no end caps.
+    With `angle_deg` under 360 the result is a closed slice; `cap_ends=False` leaves it an open sheet.
     """
     pts = np.asarray(profile_rz, dtype=np.float64).reshape(-1, 2)
     if len(pts) < 2:
         raise ValueError("revolve requires at least 2 (radius, y) points")
     if not np.isfinite(pts).all() or pts[:, 0].min() < -1e-9 or pts[:, 0].max() <= 0.0:
         raise ValueError(f"revolve: points are (radius, y) with radius >= 0, got radii from {pts[:, 0].min():.4g} to {pts[:, 0].max():.4g}.")
+    if not math.isfinite(angle_deg) or not 0.0 < abs(angle_deg) < 360.0001:
+        raise ValueError(f"revolve: angle_deg runs from just above 0 to 360, got {angle_deg}.")
     segs = max(int(segments), 6)
-    full = abs(angle_deg - 360.0) < 1e-4
+    full = abs(abs(angle_deg) - 360.0) < 1e-4
+    if not full and cap_ends:
+        mesh = _revolve_part(pts, segs, float(angle_deg), crease_angle)
+        for name, y, way in (("bottom", pts[0, 1], -1.0), ("top", pts[-1, 1], 1.0)):
+            mesh.sockets[name] = make_socket(name, [0.0, float(y), 0.0], [0.0, way, 0.0], [1.0, 0.0, 0.0])
+        return mesh
     closed = full and len(pts) > 3 and bool(np.allclose(pts[0], pts[-1])) and float(pts[:, 0].min()) > 0.0
     if closed:
         cap_ends = False
@@ -314,8 +347,10 @@ def sweep(
             y = y / np.linalg.norm(y)
             upright.append(replace(fr, normal=np.cross(y, fr.tangent), binormal=y))
         frames = upright
-    base_pts = profile.points  # (M, 2)
+    loops = [profile.points, *profile.holes]
+    base_pts = np.vstack(loops)  # (M, 2), the outline first and then every hole
     m = len(base_pts)
+    after = np.concatenate([start + np.roll(np.arange(len(loop)), -1) for start, loop in zip(np.cumsum([0, *map(len, loops[:-1])]), loops)])
 
     rings3: list[np.ndarray] = []
     uvs_list: list[np.ndarray] = []
@@ -353,8 +388,7 @@ def sweep(
         inext = (i + 1) % n_rings
         b0 = i * m
         b1 = inext * m
-        for j in range(m):
-            jn = (j + 1) % m
+        for j, jn in enumerate(after.tolist()):
             faces.append([b0 + j, b0 + jn, b1 + jn])
             faces.append([b0 + j, b1 + jn, b1 + j])
 
@@ -402,6 +436,8 @@ def loft(
     """
     if len(sections) < 2:
         raise ValueError("loft requires at least 2 sections")
+    if any(s[0].holes for s in sections):
+        raise ValueError("loft: profiles with holes are not supported. Loft the outline and the hole, then csg_subtract(outline, hole).")
 
     m = resample_count or max(len(s[0].points) for s in sections)
     m = max(int(m), 8)
@@ -507,6 +543,8 @@ def loft_along_curve(
 
     Ideal for forged pickaxe beaks, ergonomic handles, tennis racket Y-throats, and organic tapers.
     """
+    if any(p.holes for _, p in profile_stops):
+        raise ValueError("loft_along_curve: profiles with holes are not supported. Loft the outline and the hole, then csg_subtract(outline, hole).")
     stops = sorted([(float(t), p.resample(resample_count)) for t, p in profile_stops], key=lambda x: x[0])
     ts = np.linspace(0.0, 1.0, max(int(samples), len(stops)), endpoint=not curve.closed)
     sections: list[tuple[Profile2D, CurveFrame]] = []

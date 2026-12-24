@@ -35,6 +35,14 @@ class Solid:
             return None
         return None if made.is_empty() else made
 
+    def piece(self, faces: np.ndarray) -> Solid:
+        """Some faces of this solid as a solid of their own. The vertices are welded already."""
+        used, index = np.unique(faces, return_inverse=True)
+        out = object.__new__(Solid)
+        out.vertices, out.faces = self.vertices[used], index.reshape(-1, 3).astype(np.int32)
+        out.closed = self.closed or is_closed(out.faces)
+        return out
+
     def placed(self, matrix: np.ndarray) -> Solid:
         out = object.__new__(Solid)
         out.vertices, out.faces, out.closed = self.vertices @ matrix[:3, :3].T + matrix[:3, 3], self.faces, self.closed

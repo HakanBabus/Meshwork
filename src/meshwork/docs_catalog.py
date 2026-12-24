@@ -40,8 +40,8 @@ Curve3D (Parallel-Transport frames -> zero twists):
   Curve3D.circle(r, plane="xz") | .ellipse(rx, ry, plane="xy") | .helix(r, height, turns, radius_end=None, axis="y")
 Generators:
   extrude(profile, height=1.0, bevel=0.0, bevel_segs=2, twist_deg=0.0, scale_top=1.0, steps=1, center_y=False)
-  revolve(profile_rz, segments=48, angle_deg=360.0, cap_ends=True)  # list of (radius, y) pairs
-  sweep(profile, curve, up=None, scale_fn=None, twist_deg=0.0, twist_fn=None, samples=None, cap=True)  # up=(0,1,0): profile x runs sideways, y points up
+  revolve(profile_rz, segments=48, angle_deg=360.0, cap_ends=True)  # list of (radius, y) pairs; under 360 gives a closed slice
+  sweep(profile, curve, up=None, scale_fn=None, twist_deg=0.0, twist_fn=None, samples=None, cap=True)  # keeps profile holes (pipes); up=(0,1,0): profile x runs sideways, y points up
   loft(sections, closed_loop=False, cap=True, resample_count=None)  # [(Profile2D, y_or_CurveFrame), ...]
   loft_along_curve(curve, profile_stops, samples=32, cap=True, resample_count=24)  # [(t, Profile2D), ...]
   tube_along_curve(curve, radius=0.02, radius_end=None, segments=16, cap=True)
@@ -49,7 +49,7 @@ Generators:
   roof_gable(width, length, pitch_height, overhang=0.25, thickness=0.14)""",
     "modifiers": """CSG BOOLEANS, MODIFIERS & SDF
 Watertight C++ Manifold3D CSG (auto-simplified for 0 zero-area slivers):
-  csg_union(base, *others) | csg_subtract(base, *cutters) | csg_intersect(base, *others) | csg_hull(*meshes) | csg_slice(mesh, normal, offset)
+  csg_union(base, *others) | csg_subtract(base, *cutters) | csg_intersect(base, *others) | csg_hull(*meshes) | csg_slice(mesh, normal, offset)  # keeps what lies below the plane, dot(p, normal) <= offset
 Modifiers:
   subdivide(mesh, levels=1, crease_angle=42.0) | displace(mesh, strength=0.008, scale=12.0, kind="fbm"|"hammered"|"worley"|"ridged"|"bark", seed=0, mask_fn=None)
   deform_taper(mesh, axis="y", start_scale=1.0, end_scale=0.5) | deform_bulge(mesh, amount=0.2, axis="y")
@@ -111,7 +111,7 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
     "control": """DEEP MULTI-SCALE INSPECTION, ENCLOSED INTERIORS & EXPORT
 1. Mathematical Audit & Sightlines:
    `scene.audit(check_grounding=True).to_compact_text(include_contacts=True)`  # Must achieve mesh_health(open=0, nm=0, inv=0, zero_area=0)!
-   `scene.raycast(origin=(x,y,z), direction=(dx,dy,dz), ignore=[...])`
+   `scene.raycast(origin=(x,y,z), direction=(dx,dy,dz), ignore=[...])`  # parts and instances
    `scene.inspect_instances("group_name")` | `scene.inspect_region(center=(x,y,z), radius=8.0)`
    `scene.query("part")` | `scene.measure("a.top", "b.bottom")`
 2. HD Visual Inspection Modes (lighting: studio studio_dark studio_white daylight overcast golden_hour evening night_stadium; scene.photo(path, view=, focus=) for the path-traced final):

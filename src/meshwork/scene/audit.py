@@ -8,11 +8,12 @@ from typing import Any
 import numpy as np
 
 from ..core.mesh import MeshData
-from ..core.topology import LazyModule, inside, surface_distance
+from ..core.topology import LazyModule, face_shells, inside, surface_distance
 from .contact import Groups, Solid, box_pairs, gap
 from .scene import InstanceGroup, Part, Scene
 
 shapely = LazyModule("shapely")
+MAX_PIECES = 2000  # parts with more separate pieces than this are foliage or gravel
 
 
 @dataclass
@@ -297,6 +298,7 @@ def audit_scene(
 
     if names:
         _check_support(scene, names, solids, copy_of, np.concatenate(boxes), part_count, pts_map, c_tol, g_tol, issues, contacts)
+        _check_pieces(scene, names, solids, copy_of, np.concatenate(boxes), part_count, c_tol, issues)
 
     return AuditReport(
         scene_name=scene.name,
@@ -456,6 +458,85 @@ def _check_support(
                 "Correct those transforms, or add the group with tags={'floating_ok'}.",
             )
         )
+
+
+def _check_pieces(
+    scene: Scene,
+    names: list[str],
+    solids: list[Solid],
+    copy_of: list[int],
+    boxes: np.ndarray,
+    part_count: int,
+    c_tol: float,
+    issues: list[AuditIssue],
+) -> None:
+    """Find pieces inside one combined part that touch neither the rest of it nor anything else."""
+    lo, hi = boxes[:, 0], boxes[:, 1]
+    ground = lo[:, 1].min() + c_tol if scene.terrain is None else -np.inf
+
+    def look(i: int) -> None:
+        whole = solids[i]
+        if {"floating_ok", "decorative", "water", "terrain"} & scene.parts[names[i]].tags:
+            return
+        label = face_shells(whole.faces)
+        count = int(label.max()) + 1
+        if not 1 < count <= MAX_PIECES:
+            return
+        split = np.split(whole.faces[np.argsort(label, kind="stable")], np.cumsum(np.bincount(label))[:-1])
+        start = np.concatenate([[0], np.cumsum(np.bincount(label))[:-1]])
+        corners = whole.vertices[np.concatenate(split)]
+        p_lo = np.minimum.reduceat(corners.min(axis=1), start)
+        p_hi = np.maximum.reduceat(corners.max(axis=1), start)
+        made: dict[int, Solid] = {}
+
+        def piece(k: int) -> Solid:
+            if k not in made:
+                made[k] = whole.piece(split[k])
+            return made[k]
+
+        groups = Groups(count)
+        for a, b in zip(*(x.tolist() for x in box_pairs(p_lo, p_hi, c_tol))):
+            if groups.root(a) != groups.root(b) and gap(piece(a), piece(b), c_tol * 1.0001) <= c_tol * 1.0001:
+                groups.join(a, b)
+        root = np.array([groups.root(k) for k in range(count)])
+        clusters = np.unique(root)
+        if len(clusters) < 2:
+            return
+
+        near = np.nonzero(np.all((lo <= hi[i] + c_tol) & (hi >= lo[i] - c_tol), axis=1))[0]
+        near = near[near != i]
+        placed: dict[int, Solid] = {}
+
+        def held(cluster: int) -> bool:
+            members = np.nonzero(root == cluster)[0]
+            if p_lo[members, 1].min() <= ground:
+                return True
+            for k in members.tolist():
+                for j in near[np.all((lo[near] <= p_hi[k] + c_tol) & (hi[near] >= p_lo[k] - c_tol), axis=1)].tolist():
+                    if j not in placed:
+                        placed[j] = solids[j] if copy_of[j] < 0 else solids[j].placed(np.asarray(scene.instances[names[j]].transforms[copy_of[j]]))
+                    if gap(piece(k), placed[j], c_tol * 1.0001) <= c_tol * 1.0001:
+                        return True
+            return False
+
+        extent = [float(np.linalg.norm(p_hi[root == c].max(axis=0) - p_lo[root == c].min(axis=0))) for c in clusters]
+        main = clusters[int(np.argmax(extent))]  # the part as a whole is checked elsewhere
+        loose = [c for c in clusters.tolist() if c != main and not held(c)]
+        if loose:
+            members = root == loose[0]
+            at = ", ".join(f"{x:.3g}" for x in (p_lo[members].min(axis=0) + p_hi[members].max(axis=0)) / 2)
+            issues.append(
+                AuditIssue(
+                    "WARN",
+                    "LOOSE_PIECE",
+                    names[i],
+                    f"{len(loose)} of its {len(clusters)} separate pieces touch nothing, the first at ({at}).",
+                    "Move them until they touch, or tag the part 'floating_ok'.",
+                )
+            )
+
+    for i in range(part_count):
+        look(i)
 
 
 def _meet(host: Solid, lo: np.ndarray, hi: np.ndarray, ends: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:

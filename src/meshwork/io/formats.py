@@ -20,6 +20,7 @@ from PIL import Image
 from ..core.mesh import MeshData
 from ..core.topology import edge_groups, face_shells, weld
 from ..materials.pbr import Material
+from ..materials.procedural import warm_textures
 from ..scene.scene import Scene
 
 _WHITE = (1.0, 1.0, 1.0, 1.0)
@@ -247,6 +248,7 @@ def _merged_nodes(g: _Gltf, scene: Scene) -> list[int]:
 
 
 def _build_gltf(scene: Scene, texture_limit: int | None, merge: bool = False) -> _Gltf:
+    warm_textures(scene.materials())
     g = _Gltf(texture_limit)
     g.tree["scenes"][0]["nodes"] = _merged_nodes(g, scene) if merge else [_node(g, *item) for item in _placed(scene)]
     if g.used:

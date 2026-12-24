@@ -11,6 +11,17 @@ from PIL import Image
 from .procedural import arrays_to_pil, synthesize_pbr_maps
 
 
+def _check_color(name: str, color: Any) -> None:
+    if not all(0.0 <= float(c) <= 1.0 for c in color):
+        raise ValueError(f"Material '{name}': colours run from 0 to 1, got {tuple(color)}. Divide 0-255 values by 255.")
+
+
+def _preset(table: dict[str, Any], kind: str, what: str) -> Any:
+    if kind not in table:
+        raise ValueError(f"Unknown {what} '{kind}'. Use one of: {', '.join(table)}.")
+    return table[kind]
+
+
 @dataclass
 class Material:
     """Physically Based Rendering (glTF 2.0 Metallic-Roughness) material with optional procedural textures."""
@@ -34,6 +45,9 @@ class Material:
     clearcoat: float = 0.0  # lacquer layer over the base (KHR_materials_clearcoat)
     clearcoat_roughness: float = 0.05
     emissive_strength: float = 1.0  # KHR_materials_emissive_strength
+
+    def __post_init__(self) -> None:
+        _check_color(self.name, self.base_color)
 
     def get_texture_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         if self.custom_textures is not None:
@@ -86,7 +100,7 @@ WOODS = {  # light grain, dark grain, roughness
 
 def mat_planks(species: str = "oak", board_width: float = 0.16, roughness: float = 0.42, seed: int = 11) -> Material:
     """Timber floorboards at real size, running along Z on a floor. One texture tile holds eight boards."""
-    light, dark, _ = WOODS.get(species, WOODS["oak"])
+    light, dark, _ = _preset(WOODS, species, "wood")
     return Material(
         name=f"planks_{species}",
         base_color=(1.0, 1.0, 1.0, 1.0),
@@ -107,6 +121,7 @@ def mat_fabric(
     """Cloth with a real weave: `linen`, `canvas`, `boucle`, `knit`, or `velvet`. Tiling counts repeats per metre."""
     if kind not in ("linen", "canvas", "boucle", "knit", "velvet"):
         raise ValueError(f"Unknown fabric '{kind}'. Use linen, canvas, boucle, knit, or velvet.")
+    _check_color(kind, color)
     return Material(
         name=f"{kind}_{'_'.join(str(round(c * 100)) for c in color)}",
         base_color=(1.0, 1.0, 1.0, 1.0),
@@ -125,7 +140,7 @@ def mat_wood(
     tiling: tuple[float, float] = (2.0, 2.0),
     seed: int = 11,
 ) -> Material:
-    light, dark, def_r = WOODS.get(species, WOODS["ash"])
+    light, dark, def_r = _preset(WOODS, species, "wood")
     r = def_r if roughness is None else float(roughness)
     return Material(
         name=f"wood_{species}",
@@ -182,7 +197,7 @@ def mat_metal(
         "brass": ([0.82, 0.65, 0.28], 0.92, 0.28),
         "copper": ([0.88, 0.52, 0.36], 0.94, 0.24),
     }
-    base, met, def_r = presets.get(kind, presets["steel"])
+    base, met, def_r = _preset(presets, kind, "metal")
     r = def_r if roughness is None else float(roughness)
     return Material(
         name=f"metal_{kind}",
@@ -233,9 +248,10 @@ def mat_leather(
         "navy": ([0.11, 0.16, 0.28], [0.05, 0.08, 0.15]),
     }
     if isinstance(color, str):
-        base, seam = colors.get(color, colors["brown"])
+        base, seam = _preset(colors, color, "leather")
         name = f"leather_{color}"
     else:
+        _check_color("leather", color)
         base = list(color)
         seam = [c * 0.45 for c in base]
         name = "leather_custom"
@@ -265,7 +281,7 @@ def mat_stone(
         "terracotta_roof": ("shingle", [0.64, 0.29, 0.18], [0.34, 0.15, 0.09], 7, 12, 0.76),
         "plaster": ("plaster", [0.84, 0.80, 0.72], [0.65, 0.60, 0.54], 4, 4, 0.88),
     }
-    style, st, mo, cols, rows, r = presets.get(kind, presets["granite"])
+    style, st, mo, cols, rows, r = _preset(presets, kind, "stone")
     return Material(
         name=f"stone_{kind}",
         base_color=(1.0, 1.0, 1.0, 1.0),
@@ -295,7 +311,7 @@ def mat_foliage(kind: str = "pine", tiling: tuple[float, float] = (2.0, 2.0), se
         "oak": ([0.18, 0.36, 0.13], [0.31, 0.52, 0.18]),
         "autumn": ([0.58, 0.26, 0.09], [0.80, 0.50, 0.14]),
     }
-    base, tip = palettes.get(kind, palettes["pine"])
+    base, tip = _preset(palettes, kind, "foliage")
     return Material(
         name=f"foliage_{kind}",
         base_color=(1.0, 1.0, 1.0, 1.0),

@@ -393,6 +393,9 @@ def render_tour_sheet(
     return out
 
 
+SHEET_MODES = ("pbr", "part_id", "wireframe", "xray", "closeup", "isolate", "catalog", "slice", "minimap", "hero")
+
+
 def render_sheet(
     scene: Scene,
     path: str | Path,
@@ -425,6 +428,10 @@ def render_sheet(
     - `"minimap"`: High-res orthographic top-down map with metric X/Z grid & axis labels
     - `"hero"`: Single 1280x960 high-res beauty shot
     """
+    if mode not in SHEET_MODES:
+        raise ValueError(f"Unknown mode '{mode}'. Use one of: {', '.join(SHEET_MODES)}")
+    if layout not in ("2x2", "3x2"):
+        raise ValueError(f"Unknown layout '{layout}'. Use 2x2 or 3x2.")
     if mode == "isolate":
         if not focus:
             raise ValueError("mode='isolate' requires `focus` (part name, wildcard 'cottage_*', or InstanceGroup name).")

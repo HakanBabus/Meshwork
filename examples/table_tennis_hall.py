@@ -1315,8 +1315,8 @@ def build() -> Scene:
         box(1.94, 0.14, 0.08).translate(cx_can, 3.08, -0.80),
         box(1.94, 0.14, 0.08).translate(cx_can, 3.08, +0.36),
         # Diagonal stainless steel tension tie-rods anchored up to East wall at Y = 4.95m
-        strut((HALF_W + WALL_T + 0.04, 4.95, -2.80), (HALF_W + WALL_T + 1.98, 3.28, -2.80), radius=0.018, segments=10),
-        strut((HALF_W + WALL_T + 0.04, 4.95, +1.20), (HALF_W + WALL_T + 1.98, 3.28, +1.20), radius=0.018, segments=10),
+        strut((HALF_W + WALL_T - 0.02, 4.95, -2.80), (HALF_W + WALL_T + 2.15, 3.27, -2.80), radius=0.018, segments=10),
+        strut((HALF_W + WALL_T - 0.02, 4.95, +1.20), (HALF_W + WALL_T + 2.15, 3.27, +1.20), radius=0.018, segments=10),
     ])
     scene.add("east_entrance_canopy", canopy_frame, mat_steel_dark, parent="wall_east_shell", allow_overlap_with=("wall_east_shell", "facade_cladding_nwe"))
     scene.add("east_canopy_glass", box(1.96, 0.03, 4.54), mat_glass_skylight, pos=(cx_can, 3.22, -0.80), parent="east_entrance_canopy", allow_overlap_with=("east_entrance_canopy",))

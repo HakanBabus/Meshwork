@@ -216,6 +216,8 @@ class Scene:
         if name in self.instances:
             del self.instances[name]
             removed = True
+        if name == self.terrain_part_name and removed:
+            self.terrain = self.terrain_part_name = None
         return removed
 
     def add_terrain(
@@ -260,6 +262,11 @@ class Scene:
             p if isinstance(p, TemplatePiece) else TemplatePiece(suffix=str(p[0]), mesh=p[1].copy(), material=p[2])
             for p in pieces
         ]
+        placed = [np.asarray(t, dtype=np.float64).copy() for t in transforms]
+        if wrong := [t.shape for t in placed if t.shape != (4, 4)]:
+            raise ValueError(f"add_instances('{group_name}'): every transform is a 4x4 matrix, got shape {wrong[0]}. Build them with mat4_trs(pos, rot, scale).")
+        if colors is not None and len(colors) != len(placed):
+            raise ValueError(f"add_instances('{group_name}'): {len(colors)} colors for {len(placed)} transforms. Give one color per instance.")
         norm_cols: list[tuple[float, float, float, float]] | None = None
         if colors is not None:
             norm_cols = []
@@ -271,7 +278,7 @@ class Scene:
         grp = InstanceGroup(
             name=str(group_name),
             pieces=tpls,
-            transforms=[np.asarray(t, dtype=np.float64).copy() for t in transforms],
+            transforms=placed,
             colors=norm_cols,
             tags=set(tags) | {"instanced"},
         )
@@ -357,11 +364,6 @@ class Scene:
             t_x = normalize(r_tw @ t_x)
             t_y = normalize(np.cross(t_z, t_x))
 
-        # Child local socket frame: Z = cs.normal
-        c_z = cs.normal
-        c_x, c_y, _ = orthonormal_basis(c_z, cs.tangent)
-
-        m_child_local = mat4_from_frame(cs.origin, c_x, c_y, c_z)
         off = as_vec3(offset)
         world_origin = (
             ts.origin
@@ -371,7 +373,15 @@ class Scene:
         )
         m_target_world = mat4_from_frame(world_origin, t_x, t_y, t_z)
 
-        c_part.transform = m_target_world @ np.linalg.inv(m_child_local)
+        # The child keeps its scale. Its rotation comes from the mate.
+        size = np.linalg.norm(c_part.transform[:3, :3], axis=0)
+        if np.linalg.det(c_part.transform[:3, :3]) < 0.0:
+            size[0] = -size[0]
+        scale = mat4_scale(*size)
+        cs = cs.transformed(scale)
+        c_x, c_y, c_z = orthonormal_basis(cs.normal, cs.tangent)
+        m_child_local = mat4_from_frame(cs.origin, c_x, c_y, c_z)
+        c_part.transform = m_target_world @ np.linalg.inv(m_child_local) @ scale
         c_part.parent = t_part.name
         if allow_overlap or embed > 1e-6:
             c_part.allow_overlap_with.add(t_part.name)
@@ -612,6 +622,10 @@ class Scene:
             g.total_triangles for g in self.instances.values()
         )
 
+    def materials(self) -> list[Material]:
+        """Every material in the scene, one entry per part or instance piece."""
+        return [p.material for p in self.parts.values()] + [pc.material for g in self.instances.values() for pc in g.pieces]
+
     def resolve_ref_point(self, ref: str) -> np.ndarray:
         """Resolve `'part_name'` (center) or `'part_name.socket_name'` to a 3D world point."""
         if "." in ref:
@@ -807,63 +821,68 @@ class Scene:
         max_dist: float = 1000.0,
         ignore: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """Exact ray-mesh intersection against all Parts (great for sightline C-value & occlusion verification!)."""
+        """Exact ray-mesh intersection against all parts and instances (sightlines, occlusion). An instance hit also gives its number."""
         o = as_vec3(origin)
         d = normalize(as_vec3(direction))
-        ign_parts, _ = self.match_names(ignore) if ignore else ([], [])
-        ign_set = set(ign_parts)
+        ign_parts, ign_groups = self.match_names(ignore) if ignore else ([], [])
+        ign_set = {*ign_parts, *ign_groups}
 
         best_t = float(max_dist)
         best_hit: dict[str, Any] | None = None
 
+        def first_hit(mesh: MeshData, start: np.ndarray, way: np.ndarray) -> float:
+            """Distance along the ray to the nearest triangle closer than `best_t`, else inf (Möller-Trumbore)."""
+            tri = mesh.vertices[mesh.faces]
+            v0, e1, e2 = tri[:, 0], tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+            h = np.cross(way[None, :], e2)
+            a = np.einsum("ij,ij->i", e1, h)
+            size = np.linalg.norm(e1, axis=1) * np.linalg.norm(h, axis=1)
+            keep = np.abs(a) > 1e-9 * size  # relative, so millimetre parts are hit too
+            f = 1.0 / np.where(keep, a, np.inf)
+            s = start[None, :] - v0
+            u = f * np.einsum("ij,ij->i", s, h)
+            q = np.cross(s, e1)
+            v = f * (q @ way)
+            t = f * np.einsum("ij,ij->i", e2, q)
+            hit = t[keep & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (t > 1e-5) & (t < best_t)]
+            return float(hit.min()) if len(hit) else float("inf")
+
+        def enter(b0: np.ndarray, b1: np.ndarray, starts: np.ndarray, ways: np.ndarray) -> np.ndarray:
+            """Where each ray enters the box, inf when it misses."""
+            safe = np.where(np.abs(ways) > 1e-12, ways, 1e-12)
+            t1, t2 = (b0 - starts) / safe, (b1 - starts) / safe
+            near, far = np.minimum(t1, t2).max(axis=-1), np.maximum(t1, t2).min(axis=-1)
+            pad = 1e-9 + 1e-9 * np.abs(far)
+            return np.where((far >= 0.0) & (near <= far + pad), near, np.inf)
+
+        def record(name: str, t: float, **extra: Any) -> None:
+            nonlocal best_t, best_hit
+            if t < best_t:
+                best_t = t
+                best_hit = {"hit": True, "part": name, "distance_m": round(t, 4), "point": [round(float(x), 4) for x in o + d * t], **extra}
+
         for name, p in self.parts.items():
             if name in ign_set or p.mesh.triangle_count == 0:
                 continue
-            # Fast AABB slab pre-test
-            b0, b1 = p.world_bounds()
-            inv_d = np.where(np.abs(d) > 1e-12, 1.0 / np.where(np.abs(d) > 1e-12, d, 1.0), np.sign(d + 1e-18) * 1e18)
-            t1 = (b0 - o) * inv_d
-            t2 = (b1 - o) * inv_d
-            tmin = float(np.max(np.minimum(t1, t2)))
-            tmax = float(np.min(np.maximum(t1, t2)))
-            if tmax < 0.0 or tmin > tmax or tmin > best_t:
-                continue
-
-            # Exact vectorized Möller-Trumbore triangle intersection
             wm = p.world_mesh()
-            v0 = wm.vertices[wm.faces[:, 0]]
-            v1 = wm.vertices[wm.faces[:, 1]]
-            v2 = wm.vertices[wm.faces[:, 2]]
-            e1 = v1 - v0
-            e2 = v2 - v0
-            h = np.cross(d[None, :], e2)
-            a = np.einsum("ij,ij->i", e1, h)
-            mask = np.abs(a) > 1e-10
-            if not np.any(mask):
+            if enter(*wm.bounds, o, d) < best_t:
+                record(name, first_hit(wm, o, d))
+
+        for name, grp in self.instances.items():
+            if name in ign_set or not grp.transforms:
                 continue
-            f = 1.0 / a[mask]
-            s = o[None, :] - v0[mask]
-            u = f * np.einsum("ij,ij->i", s, h[mask])
-            ok = (u >= 0.0) & (u <= 1.0)
-            if not np.any(ok):
-                continue
-            q = np.cross(s[ok], e1[mask][ok])
-            v = f[ok] * np.einsum("ij,ij->i", np.broadcast_to(d, q.shape), q)
-            ok2 = (v >= 0.0) & (u[ok] + v <= 1.0)
-            if not np.any(ok2):
-                continue
-            t_vals = f[ok][ok2] * np.einsum("ij,ij->i", e2[mask][ok][ok2], q[ok2])
-            valid_t = t_vals[(t_vals > 1e-5) & (t_vals < best_t)]
-            if len(valid_t) > 0:
-                t_min = float(valid_t.min())
-                best_t = t_min
-                hp = o + d * t_min
-                best_hit = {
-                    "hit": True,
-                    "part": name,
-                    "distance_m": round(t_min, 4),
-                    "point": [round(float(x), 4) for x in hp],
-                }
+            m = np.asarray(grp.transforms, dtype=np.float64)
+            sound = np.nonzero(np.abs(np.linalg.det(m[:, :3, :3])) > 0.0)[0]
+            back = np.linalg.inv(m[sound])  # the ray in each copy's own space; distances stay the same
+            starts, ways = back[:, :3, :3] @ o + back[:, :3, 3], back[:, :3, :3] @ d
+            for pc in grp.pieces:
+                if pc.mesh.triangle_count == 0:
+                    continue
+                near = enter(*pc.mesh.bounds, starts, ways)
+                for k in np.argsort(near).tolist():
+                    if near[k] >= best_t:
+                        break
+                    record(name, first_hit(pc.mesh, starts[k], ways[k]), instance=int(sound[k]))
 
         if best_hit is None:
             return {"hit": False, "part": None, "distance_m": None, "point": None}

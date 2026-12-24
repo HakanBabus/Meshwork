@@ -10,6 +10,7 @@ import fnmatch
 import hashlib
 import inspect
 import json
+import math
 import re
 import time
 import traceback
@@ -19,11 +20,13 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from .scene.critique import critique_scene
+from .render.environment import ENVIRONMENT_NAMES
+from .scene.critique import RULES, critique_scene
 from .scene.scene import Scene
 
 _TODO = "TODO"
 KINDS = ("object", "interior", "environment")
+MAX_TOL = 0.1  # a looser size would pass almost anything
 BRIEF_TEMPLATE: dict[str, Any] = {
     "subject": _TODO,
     "kind": "object",
@@ -71,15 +74,79 @@ def scene_digest(scene: Scene) -> str:
     return h.hexdigest()[:10]
 
 
-def _check_brief(b: dict[str, Any]) -> list[str]:
+def _number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _names(x: Any) -> bool:
+    return isinstance(x, list) and all(isinstance(n, str) and n for n in x)
+
+
+def _read(path: Path) -> dict[str, Any]:
+    """A JSON object from a file. ValueError says what is wrong with it."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must hold one JSON object {{...}}, not a {type(data).__name__}")
+    return data
+
+
+def _check_types(b: dict[str, Any]) -> list[str]:
+    """Wrong shapes in the brief, each with the right one, so that nothing further on trips over them."""
     bad = []
+    size = b["size_m"]
+    if not isinstance(size, dict) or not all(_number(size.get(k)) and size[k] > 0 for k in "whd"):
+        bad.append('size_m: real width, height, depth in metres, like {"w": 0.4, "h": 1.2, "d": 0.4}')
+    elif not _number(size.get("tol", 0.03)) or not 0 < size.get("tol", 0.03) <= MAX_TOL:
+        bad.append(f"size_m.tol: a fraction above 0 and up to {MAX_TOL} (0.03 is 3%)")
+    if not isinstance(b["parts"], dict) or not all(_names(v) for v in b["parts"].values()):
+        bad.append('parts: lists of part names, like {"silhouette": ["body"], "structure": [...], "detail": [...]}')
+    if not isinstance(b["sources"], list):
+        bad.append("sources: a list of strings")
+    if not isinstance(b["materials"], list):
+        bad.append("materials: a list of finishes")
+    if not _number(b["triangle_budget"] or 0) or (b["triangle_budget"] or 0) < 0:
+        bad.append("triangle_budget: a whole number such as 30000, or 0 for no limit")
+    for i, c in enumerate(b["checks"] if isinstance(b["checks"], list) else [None]):
+        ok = isinstance(c, dict) and _number(c.get("expect")) and c["expect"] > 0 and _number(c.get("tol", 0.02)) and 0 < c.get("tol", 0.02) <= 2 * MAX_TOL
+        if ok and "measure" in c:
+            ok = _names(c["measure"]) and len(c["measure"]) == 2
+        elif ok:
+            ok = isinstance(c.get("part"), str) and c.get("axis") in ("w", "h", "d")
+        if not ok:
+            bad.append(f'checks[{i}]: {{"part": "leg", "axis": "w|h|d", "expect": 0.45, "tol": 0.02}} or {{"measure": ["a.top", "b.top"], "expect": 0.3}}')
+    if not isinstance(b["closeup"] or [], (str, list)) or isinstance(b["closeup"], list) and not _names(b["closeup"]):
+        bad.append("closeup: a part name or a list of them")
+    if b["lighting"] not in ENVIRONMENT_NAMES:
+        bad.append(f"lighting: one of {', '.join(ENVIRONMENT_NAMES)}")
+    waive = b["waive"] or {}
+    if not isinstance(waive, dict):
+        bad.append('waive: {"RULE:part": "reason"}')
+    else:
+        bad += [
+            f'waive "{k}": name one rule ({", ".join(RULES)}) and a part, and give the reason'
+            for k, why in waive.items()
+            if k.split(":")[0] not in RULES or ":" not in k or not str(why or "").strip()
+        ]
+    return bad
+
+
+def _unchecked(b: dict[str, Any]) -> str:
+    """What the brief leaves unmeasured, so a pass is not mistaken for proof."""
+    gaps = []
+    if not b["checks"]:
+        gaps.append("`checks` is empty, so only the overall size was measured")
+    if b["kind"] == "object" and not b["triangle_budget"]:
+        gaps.append("`triangle_budget` is 0, so there is no limit and there are no LODs")
+    return f"\nNOTE: {'; '.join(gaps)}." if gaps else ""
+
+
+def _check_brief(b: dict[str, Any]) -> list[str]:
+    if bad := _check_types(b):
+        return bad
     if not b.get("subject") or b["subject"] == _TODO:
         bad.append("subject: name the exact make, model, or standard")
     if not b.get("sources"):
         bad.append('sources: list the URLs you read, or "assumption: ..." when offline')
-    size = b.get("size_m", {})
-    if not all(isinstance(size.get(k), (int, float)) and size[k] > 0 for k in "whd"):
-        bad.append("size_m: real width, height, depth in metres")
     for layer, need in (("silhouette", 1), ("structure", 2), ("detail", 3)):
         if len(b.get("parts", {}).get(layer, [])) < need:
             bad.append(f"parts.{layer}: at least {need} part name(s) or globs")
@@ -110,10 +177,17 @@ def _check_spec(scene: Scene, b: dict[str, Any]) -> list[str]:
     for c in b.get("checks", []):
         want, slack = float(c["expect"]), float(c.get("tol", 0.02))
         if "measure" in c:
-            label, got = " to ".join(c["measure"]), scene.measure(*c["measure"])["distance_m"]
+            label = " to ".join(c["measure"])
         else:
             label = f"{c['part']} {c['axis']}"
-            got = float(scene._resolve_part(c["part"]).size["whd".index(c["axis"])])
+        try:
+            if "measure" in c:
+                got = scene.measure(*c["measure"])["distance_m"]
+            else:
+                got = float(scene._resolve_part(c["part"]).size["whd".index(c["axis"])])
+        except KeyError as exc:
+            bad.append(f"check {label}: {exc.args[0]}")
+            continue
         if abs(got - want) > slack * abs(want):
             bad.append(f"{label}={got:.4g} m, brief says {want:.4g} m")
     return bad
@@ -298,8 +372,8 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
         return 1, f"CREATED {brief_p}\nNEXT: research the subject, then fill in brief.json."
 
     try:
-        brief = {**BRIEF_TEMPLATE, **json.loads(brief_p.read_text(encoding="utf-8"))}
-    except json.JSONDecodeError as exc:
+        brief = {**BRIEF_TEMPLATE, **_read(brief_p)}
+    except ValueError as exc:
         return stop("brief", [str(exc)], "fix the JSON in brief.json.")
     if problems := _check_brief(brief):
         return stop("brief", problems, "complete brief.json from real sources.")
@@ -335,14 +409,20 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
     passed.append(f"craft {craft.score}")
 
     digest = scene_digest(scene)
-    state = json.loads(state_p.read_text(encoding="utf-8")) if state_p.exists() else {"rounds": []}
+    try:
+        state = {"rounds": [], **_read(state_p)} if state_p.exists() else {"rounds": []}
+    except ValueError:  # a run was cut off while saving: start the reviews over
+        state = {"rounds": []}
     first = state.setdefault("pledge", pledge)
     sheet = root / "evidence.png"
     try:
-        review = json.loads(review_p.read_text(encoding="utf-8")) if review_p.exists() else {}
-    except json.JSONDecodeError as exc:
+        review = _read(review_p) if review_p.exists() else {}
+    except ValueError as exc:
         return stop("look", [str(exc)], "fix the JSON in review.json.")
-    findings = [f for f in review.get("findings", []) if len(str(f).strip()) >= 12]
+    for key in ("findings", "weakest"):  # one string means a list of one
+        value = review.get(key) or []
+        review[key] = value if isinstance(value, list) else [value]
+    findings = [f for f in review["findings"] if len(str(f).strip()) >= 12]
     seen = state.get("evidence")
     if seen and seen != digest and review.get("digest") == seen and seen not in state["rounds"] and len(findings) >= 3:
         old = state.get("parts", {})
@@ -366,7 +446,7 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
         return stop(
             "look",
             [f"{sheet} is waiting for review (digest {digest}, round {len(state['rounds']) + 1})"],
-            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.',
+            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.' + ("" if state["rounds"] else _unchecked(brief)),
         )
     if digest not in state["rounds"]:
         if not state["rounds"] and len(findings) < 3:
@@ -402,7 +482,7 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
             scene.photo(hero, lighting=brief["lighting"], **(_camera(scene, brief, "HERO", None, 1.6)))
         else:
             scene.render(hero, mode="hero", lighting=brief["lighting"])
-        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles, {draw_calls(glb)} draw calls{lods}\nNEXT: show the user hero.png and say in a few plain lines what you made. Keep these logs out of the chat." + (
+        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles, {draw_calls(glb)} draw calls{lods}\nNEXT: show the user hero.png and say in a few plain lines what you made. Keep these logs out of the chat.{_unchecked(brief)}" + (
             f"\nNOTE: the brief changed after the first look. It was {json.dumps(first)}. Tell the user why." if first != pledge else ""
         )
     return 0, f"{' > '.join(passed)} > READY"

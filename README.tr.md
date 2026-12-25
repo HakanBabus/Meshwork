@@ -16,6 +16,8 @@
 *"Sıcak, modern bir oturma odası yap."* Tek cümle, 12 dakika, Claude Sonnet 5.6. [Betiği gör](examples/living_room/model.py).<br/>
 <sub>Sonradan rötuş: üç battaniye 1 cm indirildi, motordaki parke malzemesi iyileştirildi.</sub>
 
+[Film](#film) · [Nasıl çalışır](#nasil-calisir) · [Galeri](#galeri) · [Kurulum](#ajanlar-için) · [Karşılaştırma](#hangi-iş-için-hangisi)
+
 </div>
 
 ## Bunu ajanına yapıştır
@@ -26,6 +28,102 @@ sonra 15 bin üçgenin altında, oyuna hazır bir bilim kurgu ikmal sandığı y
 ```
 
 Eline dokulu bir `model.glb`, tarayıcıda açılan bir görüntüleyici ve ışın izlemeli `hero.png` geçer. Üçgen bütçesi verirsen iki LOD da çıkar.
+
+<a id="film"></a>
+
+## İki model, bir kısa film
+
+<img src="docs/assets/film/preview.webp" alt="Sessiz döngü: fırtınada bir balıkçı teknesi, lambayı yakan fener bekçisi, tekneyi bulan ışık ve sabah iskeledeki tekne" width="100%"/>
+
+*"Bir Işık Yeter"*, 30 saniyelik bir film. Tekne fırtınada yolunu kaybeder, bekçi feneri yakar, sabah herkes kavuşur. Buradaki, 9 saniyelik sessiz bir kesit.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/cards/lighthouse.jpg" alt="Kayalık adada kırmızı beyaz deniz feneri, bekçi evi ve ahşap iskele"/><br/><a href="examples/lighthouse/model.py">Deniz feneri</a> · 121 bin üçgen, 5,1 MB GLB</td>
+<td width="50%"><img src="docs/assets/cards/fishing_boat.jpg" alt="Kaptan köşkü ışıklı, direkli, lastik usturmaçalı mavi ahşap balıkçı teknesi"/><br/><a href="examples/fishing_boat/model.py">Balıkçı teknesi</a> · 68 bin üçgen, 3,2 MB GLB</td>
+</tr>
+</table>
+
+**Meshwork'ün yaptığı:** yalnızca fener adası ve tekne. Deniz, gökyüzü, yağmur, ışık huzmesi ve kamera, film için yazılmış ayrı bir WebGL2 çizicisinden geliyor. İnsanlar 2D siluet. Blender kullanılmadı.
+
+<details>
+<summary><b>Filmden başka kareler</b></summary>
+
+<br/>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/film/boat.jpg" alt="Karanlık dalgalarda, kaptan köşkü ışıldayan tekne"/></td>
+<td width="50%"><img src="docs/assets/film/light.jpg" alt="Lamba yanarken balkondaki bekçi"/></td>
+</tr>
+<tr>
+<td><img src="docs/assets/film/beam.jpg" alt="Kulenin üstünden bakış: ışık tekneye ulaşıyor"/></td>
+<td><img src="docs/assets/film/morning.jpg" alt="Sabah: tekne fenerin altındaki iskelede"/></td>
+</tr>
+</table>
+
+</details>
+
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/lods.tr.dark.svg"/>
+<img src="docs/assets/charts/lods.tr.light.svg" alt="Sürümlere göre üçgen sayısı. Deniz feneri: tam 120.560, LOD 1 66.952, LOD 2 37.976. Balıkçı teknesi: tam 68.132, LOD 1 27.646, LOD 2 9.584." width="100%"/>
+</picture>
+
+<a id="nasil-calisir"></a>
+
+## İş sağlam olana kadar hayır der
+
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/flow.tr.dark.svg"/>
+<img src="docs/assets/charts/flow.tr.light.svg" alt="Cümlen altı kapıdan geçer: tanım, kurulum, ölçü, geometri, işçilik, bakış. Geçemeyen kapı tek bir sonraki adımı söyler ve betik yeniden çalışır. Sonunda dosyalar hazırdır." width="100%"/>
+</picture>
+
+```console
+$ uv run -q meshwork forge examples/chronograph
+brief > build 4.0s > spec > MESH FAIL
+  - OPEN_EDGES buckle: 6 open boundary edges in float32 precision.
+NEXT: fix the geometry in model.py.
+```
+
+Sayılar yetmez. Son kapı, ajanı görüntülere iki kez bakmaya ve en ucuz duran parçayı düzeltmeye zorlar.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/watch_before.jpg" alt="İlk tur: saatin kadranı çeliğin altında kalmış"/></td>
+<td width="50%"><img src="docs/assets/watch_after.jpg" alt="Son hâl: deri kayışlı, ayrıntılı mavi kronograf"/></td>
+</tr>
+<tr>
+<td><b>Önce.</b> Bütün sayılar geçmişti ama kadran gömülüydü. <sub>(Hata bu görsel için yeniden oluşturuldu.)</sub></td>
+<td><b>Sonra.</b> Zorunlu bakış yakaladı, teslim edilen bu.</td>
+</tr>
+</table>
+
+## Galeri
+
+<table>
+<tr>
+<td width="33%"><img src="docs/assets/cards/gramophone.jpg" alt="Yaprak biçimli pirinç borulu antika gramofon"/><br/><a href="examples/gramophone/model.py">Gramofon</a><br/><sub>Kolu ve ses kolu hareket edebilir</sub></td>
+<td width="33%"><img src="docs/assets/cards/shrine.jpg" alt="Kiraz ağacının altında kırmızı torii kapısı ve küçük bir tapınak"/><br/><a href="examples/blossom_shrine/model.py">Kiraz çiçekli tapınak</a><br/><sub>Gün batımında yüzen bir ada</sub></td>
+<td width="33%"><img src="docs/assets/cards/arcade.jpg" alt="Işıklı tabelası ve ekranında uzaylılar olan atari kabini"/><br/><a href="examples/arcade_cabinet/model.py">Atari kabini</a><br/><sub>Ekranı ve yan resimleri çizim</sub></td>
+</tr>
+<tr>
+<td><img src="docs/assets/cards/stadium.jpg" alt="Gece futbol stadyumu"/><br/><a href="examples/football_stadium.py">Stadyum</a><br/><sub>12.904 koltuk</sub></td>
+<td><img src="docs/assets/cards/alpine.jpg" alt="Ormanlı ve gözetleme kuleli Alp vadisi"/><br/><a href="examples/alpine_map.py">Alp vadisi</a><br/><sub>Aşınmış arazi ve orman</sub></td>
+<td><img src="docs/assets/cards/chronograph.jpg" alt="Deri kayışlı mavi kronograf"/><br/><a href="examples/chronograph/model.py">Kronograf</a><br/><sub>Çelik, deri, baskılı kadran</sub></td>
+</tr>
+<tr>
+<td><img src="docs/assets/cards/laptop.jpg" alt="Klavyesi ışıklı oyuncu dizüstüsü"/><br/><a href="examples/msi_thin_15.py">Oyuncu dizüstüsü</a><br/><sub>Arkadan aydınlatmalı tuşlar</sub></td>
+<td><img src="docs/assets/cards/racket.jpg" alt="Karbon tenis raketi"/><br/><a href="examples/tennis_racket.py">Tenis raketi</a><br/><sub>Örgü teller</sub></td>
+<td><img src="docs/assets/cards/pickaxe.jpg" alt="Dövme çelik başlı, ahşap saplı kazma"/><br/><a href="examples/pickaxe.py">Kazma</a><br/><sub>Dövme baş, ahşap sap</sub></td>
+</tr>
+</table>
+
+Galerideki bütün görseller yerleşik ışın izleyiciden çıktı. Kırpıldı, rötuşlanmadı.
+
+<picture>
+<source media="(prefers-color-scheme: dark)" srcset="docs/assets/charts/triangles.tr.dark.svg"/>
+<img src="docs/assets/charts/triangles.tr.light.svg" alt="Örneklerin üçgen sayısı: kazma 13.100; atari kabini 19.272; oyuncu dizüstüsü 19.474; tenis raketi 22.552; balıkçı teknesi 68.132; kronograf 74.398; gramofon 97.480; deniz feneri 120.560; çiçekli tapınak 128.424; oturma odası 281.804. Alp vadisi 1,6 milyon, stadyum 7,1 milyon." width="100%"/>
+</picture>
 
 ## Ajanlar için
 
@@ -69,58 +167,6 @@ Yedi araç var, depoyu indirmek gerekmez. `forge` ile başla.
 Bütün araçlar ve depodan çalıştırma: [docs/MCP_SETUP.md](docs/MCP_SETUP.md)
 
 </details>
-
-## İş sağlam olana kadar hayır der
-
-```console
-$ uv run -q meshwork forge examples/chronograph
-brief > build 4.0s > spec > MESH FAIL
-  - OPEN_EDGES buckle: 6 open boundary edges in float32 precision.
-NEXT: fix the geometry in model.py.
-```
-
-| Kapı | Ne ister |
-| :-- | :-- |
-| **Tanım** (`brief`) | konunun tam adı, kaynakları ve gerçek ölçüleri |
-| **Kurulum** (`build`) | çalışan bir betik; yanlış çağrıya doğru imzayı gösterir |
-| **Ölçü** (`spec`) | tanıma uyan boyut, parçalar ve üçgen bütçesi |
-| **Geometri** (`mesh`) | kapalı, temiz yüzeyler; havada duran hiçbir şey yok |
-| **İşçilik** (`craft`) | kenar, yuvarlaklık, ayrıntı, malzeme ve doku ölçeğinden 80/100 |
-| **Bakış** (`look`) | görüntülerin iki kez incelenmesi ve en ucuz duran parçanın düzeltilmesi |
-
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/watch_before.jpg" alt="İlk tur: saatin kadranı çeliğin altında kalmış"/></td>
-<td width="50%"><img src="docs/assets/watch_after.jpg" alt="Son hâl: deri kayışlı, ayrıntılı mavi kronograf"/></td>
-</tr>
-<tr>
-<td>Bütün sayılar geçmişti ama kadran gömülüydü. Zorunlu bakış yakaladı. <sub>(Hata bu görsel için yeniden oluşturuldu.)</sub></td>
-<td>Teslim edilen hâli. <a href="examples/chronograph/model.py">Betik</a></td>
-</tr>
-</table>
-
-## Galeri
-
-<img src="docs/assets/gramophone.jpg" alt="Yaprak biçimli pirinç borulu, meşe kasalı ve taş plaklı antika gramofon" width="100%"/>
-
-[Gramofon](examples/gramophone/model.py) · 97 bin üçgen, 24 çizim çağrısı. Kolu, tablası ve ses kolu ayrı kalır, oyunda hareket ettirebilirsin.
-
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/shrine.jpg" alt="Gün batımında yüzen bir adada kırmızı torii kapısı ve kiraz ağacının altında küçük bir tapınak"/><br/><a href="examples/blossom_shrine/model.py">Kiraz çiçekli tapınak</a> · 128 bin üçgen</td>
-<td width="50%"><img src="docs/assets/arcade.jpg" alt="Işıklı tabelası ve ekranında uzaylılar olan atari kabini"/><br/><a href="examples/arcade_cabinet/model.py">Atari kabini</a> · 19 bin</td>
-</tr>
-<tr>
-<td><img src="docs/assets/stadium.jpg" alt="Gece futbol stadyumu"/><br/><a href="examples/football_stadium.py">Stadyum</a> · 12.904 koltuk, 7,1 milyon</td>
-<td><img src="docs/assets/alpine.jpg" alt="Ormanlı ve gözetleme kuleli Alp vadisi"/><br/><a href="examples/alpine_map.py">Alp vadisi</a> · aşınmış arazi, 1,6 milyon</td>
-</tr>
-<tr>
-<td><img src="docs/assets/laptop.jpg" alt="Klavyesi ışıklı oyuncu dizüstüsü"/><br/><a href="examples/msi_thin_15.py">Oyuncu dizüstüsü</a> · 19 bin</td>
-<td><img src="docs/assets/racket.jpg" alt="Karbon tenis raketi"/><br/><a href="examples/tennis_racket.py">Tenis raketi</a> · örgü teller, 23 bin</td>
-</tr>
-</table>
-
-Bütün görseller yerleşik ışın izleyiciden, rötuşsuz çıktı.
 
 ## İçinde ne var
 

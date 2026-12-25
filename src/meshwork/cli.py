@@ -10,11 +10,13 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import __version__, inspect_mesh_file, load_scene_script, render_camera_shot, repair_mesh_file
+from . import __version__, collision_scene, inspect_mesh_file, load_scene_script, render_camera_shot, repair_mesh_file
 from .docs_catalog import get_docs
+from .firstrun import install_hint, run_demo, run_doctor
 from .forge import explain, run_forge
 from .io.viewer import write_html_viewer
 from .render import ENVIRONMENT_NAMES
+from .render.film import QUALITIES, SIZES
 from .render.pathtracer import VIEWS
 
 _RENDER_MODES = ["pbr", "part_id", "wireframe", "xray", "closeup", "isolate", "catalog", "slice", "minimap", "hero", "camera"]
@@ -68,6 +70,9 @@ def cmd_build(args: argparse.Namespace) -> int:
         t1 = time.perf_counter()
         out_p = scene.export(args.out, merge=args.merge)
         print(f"EXPORTED: {out_p} ({out_p.stat().st_size / 1024:.1f} KB in {(time.perf_counter() - t1)*1000:.0f}ms)")
+        if args.collision:
+            shapes = collision_scene(scene)
+            print(f"COLLISION: {shapes.export(out_p.with_stem(out_p.stem + '_collision'))} ({len(shapes.parts)} convex shapes)")
         if args.viewer:
             vp = write_html_viewer(out_p, html_path=args.viewer if isinstance(args.viewer, str) else None, title=scene.name)
             print(f"VIEWER:   {vp}")
@@ -83,7 +88,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 def cmd_render(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
-    scene = load_scene_script(args.script)
+    scene = _stands(load_scene_script(args.script), args.pose)
     rp = _run_render(scene, args, args.out)
     print(f"RENDERED: {rp} | mode={args.mode} lighting={args.lighting} | {(time.perf_counter() - t0)*1000:.0f}ms")
     return 0
@@ -150,7 +155,7 @@ def cmd_photo(args: argparse.Namespace) -> int:
     # A focused photo is a check, so it is quick unless told otherwise.
     args.size = args.size or ((960, 600) if args.focus else (1600, 1000))
     args.samples = args.samples or (32 if args.focus else 96)
-    scene = load_scene_script(args.script)
+    scene = _stands(load_scene_script(args.script), args.pose)
     out = scene.photo(
         args.out,
         view=args.view,
@@ -171,6 +176,26 @@ def cmd_photo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stands(scene, pose: str | None):
+    """The scene as it stands in a clip: `open` for its widest point, `open@0.4` for a time in seconds."""
+    if not pose:
+        return scene
+    clip, _, at = pose.rpartition("@") if "@" in pose else (pose, "", "")
+    return scene.posed(clip, float(at) if at else None)
+
+
+def cmd_film(args: argparse.Namespace) -> int:
+    size = tuple(int(x) for x in args.size.lower().split("x")) if "x" in args.size.lower() else args.size
+    scene = load_scene_script(args.script)
+    out = scene.film(args.out, size=size, quality=args.quality, fps=args.fps, lighting=args.lighting, audio=args.audio, only=args.only, progress=lambda line: print(line, file=sys.stderr, flush=True))
+    did = scene.metadata["last_film"]
+    if out.suffix.lower() == ".png":
+        print(f"STORYBOARD: {out} ({len(args.only or scene.shots)} shots, {did['length']}s of film). Each row shows the start, middle, and end of a shot.")
+    else:
+        print(f"FILM: {out} ({did['length']}s, {did['size'][0]}x{did['size'][1]}, {did['pictures']} pictures in {did['seconds']}s)\nBOARD: {out.with_name(out.stem + '_board.png')}")
+    return 0
+
+
 def cmd_critique(args: argparse.Namespace) -> int:
     report = load_scene_script(args.script).critique()
     print(report.to_text(limit=20))
@@ -183,11 +208,24 @@ def cmd_forge(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_demo(args: argparse.Namespace) -> int:
+    print(run_demo(args.directory))
+    if args.open:
+        webbrowser.open((Path(args.directory) / "model.html").resolve().as_uri())
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    ok, text = run_doctor()
+    print(text)
+    return 0 if ok else 1
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
     try:
         from .mcp_server import main as mcp_main
     except ModuleNotFoundError as exc:
-        print(f"The MCP server needs '{exc.name}'. Install it with: pip install \"meshwork[mcp]\"", file=sys.stderr)
+        print(f"The MCP server needs '{exc.name}'. {install_hint('mcp')}", file=sys.stderr)
         return 1
 
     mcp_main()
@@ -219,6 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
     pb.add_argument("script", help="Path to Python modeling script")
     pb.add_argument("--out", "-o", help="Export model path (.glb/.gltf/.obj/.stl/.ply/.3mf/.usdz/.step)")
     pb.add_argument("--merge", action="store_true", help="Join GLB/glTF parts by material for fewer draw calls")
+    pb.add_argument("--collision", action="store_true", help="Also write simple convex collision shapes for game engines")
     pb.add_argument("--render", "-r", help="Render diagnostic contact sheet PNG path")
     _add_render_flags(pb)
     pb.add_argument("--audit", action="store_true", help="Run spatial/topological audit")
@@ -232,6 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("script", help="Path to Python modeling script")
     pr.add_argument("--out", "-o", required=True, help="Output PNG path")
     _add_render_flags(pr)
+    pr.add_argument("--pose", help="Show an animation clip: 'open' at its widest point, 'open@0.4' at a time in seconds")
     pr.set_defaults(func=cmd_render)
 
     pa = sub.add_parser("audit", help="Run spatial + geometric audit on a modeling script")
@@ -290,11 +330,31 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--exposure", type=float, default=1.0)
     ph.add_argument("--hide", nargs="+")
     ph.add_argument("--solo", nargs="+")
+    ph.add_argument("--pose", help="Show an animation clip: 'open' at its widest point, 'open@0.4' at a time in seconds")
     ph.set_defaults(func=cmd_photo)
+
+    pm4 = sub.add_parser("film", help="Render the shots of a scene to a video, or to a storyboard picture")
+    pm4.add_argument("script")
+    pm4.add_argument("--out", "-o", required=True, help=".mp4, .mov, .gif, .webp, or .png for a quick storyboard")
+    pm4.add_argument("--size", default="16:9", help=f"{', '.join(SIZES)}, or a size such as 1280x720")
+    pm4.add_argument("--quality", default="good", choices=list(QUALITIES))
+    pm4.add_argument("--fps", type=int, default=24)
+    pm4.add_argument("--lighting", default="studio", choices=_LIGHT_MODES, help="For shots that do not name their own")
+    pm4.add_argument("--audio", help="Music or voice to put under the film")
+    pm4.add_argument("--only", nargs="+", type=int, metavar="SHOT", help="Render only these shots, counted from 1")
+    pm4.set_defaults(func=cmd_film)
 
     pc = sub.add_parser("critique", help="Score craftsmanship out of 100")
     pc.add_argument("script")
     pc.set_defaults(func=cmd_critique)
+
+    pe = sub.add_parser("demo", help="Build a finished sample model, to see what you get")
+    pe.add_argument("directory", nargs="?", default="meshwork_demo", help="Output folder (default: meshwork_demo)")
+    pe.add_argument("--open", action="store_true", help="Open the viewer in the default browser")
+    pe.set_defaults(func=cmd_demo)
+
+    po = sub.add_parser("doctor", help="Check what works on this machine and how to fix the rest")
+    po.set_defaults(func=cmd_doctor)
 
     pm = sub.add_parser("mcp", help="Run Meshwork stdio MCP server")
     pm.set_defaults(func=cmd_mcp)

@@ -13,13 +13,24 @@ Without a clone:
   "mcpServers": {
     "meshwork": {
       "command": "uvx",
-      "args": ["--from", "meshwork[mcp] @ git+https://github.com/HakanBabus/Meshwork", "meshwork-mcp"]
+      "args": ["--from", "git+https://github.com/HakanBabus/Meshwork", "--with", "mcp", "meshwork-mcp"]
     }
   }
 }
 ```
 
-The first start downloads the packages, so start the server once in a terminal if your client times out.
+In Claude Code, one command does the same:
+
+```bash
+claude mcp add meshwork -- uvx --from git+https://github.com/HakanBabus/Meshwork --with mcp meshwork-mcp
+```
+
+### If it does not start
+
+- **The first start is slow or times out.** It downloads its packages first. Run `uvx --from git+https://github.com/HakanBabus/Meshwork --with mcp meshwork doctor` once in a terminal, then restart the client.
+- **`spawn uvx ENOENT`.** The app cannot see `uvx`. Put its full path in `command`. Find it with `where uvx` on Windows, or `which uvx` on macOS and Linux.
+- **Images fail.** `meshwork doctor` prints which OpenGL version it found and what to install.
+- **Do not `pip install meshwork`.** That name on PyPI belongs to an unrelated project.
 
 From a clone, with your own path in place of `/path/to/meshwork`:
 

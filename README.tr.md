@@ -21,59 +21,101 @@
 ## Bunu ajanına yapıştır
 
 ```text
-https://github.com/HakanBabus/Meshwork adresindeki "For agents" bölümünü izleyerek Meshwork'ü kur,
-sonra 15 bin üçgenin altında, oyuna hazır bir bilim kurgu ikmal sandığı yap.
+https://raw.githubusercontent.com/HakanBabus/Meshwork/master/skills/meshwork/SKILL.md dosyasını izle
+ve 15 bin üçgenin altında, oyuna hazır bir bilim kurgu ikmal sandığı yap.
 ```
 
-Eline dokulu bir `model.glb`, tarayıcıda açılan bir görüntüleyici ve ışın izlemeli `hero.png` geçer. Üçgen bütçesi verirsen iki LOD da çıkar.
+Eline dokulu bir `model.glb`, tarayıcıda açılan bir görüntüleyici ve ışın izlemeli `hero.png` geçer. Üçgen bütçesi verirsen oyunun için iki LOD ve çarpışma şekilleri de çıkar:
+
+<img src="docs/assets/game_files.jpg" alt="Aynı gramofon üç kez: 97.600 üçgenli tam model, 17.162 üçgenli ikinci LOD ve 18 renkli dışbükey çarpışma şekli" width="100%"/>
+
+<sub>GLB dosyaları resmi Khronos doğrulayıcısından hatasız geçer ve Blender 4.5'e doğru ölçüde aktarılır. Godot, Unity ve Unreal aktarımı henüz denenmedi.</sub>
+
+## Hareket eder
+
+<img src="docs/assets/little_gardener.webp" alt="Küçük sarı bir robot saksıya yanaşır, su döker, kırmızı bir çiçek büyüyüp açılır" width="270" align="right"/>
+
+Yalnızca oyun modelleri değil, her model hareket edebilir: açılan kapak, dönen kol, çok eklemli robot kolu, eğilen dal, kendi kendine birleşen ürün.
+
+```python
+s.movable("lid", "lid_*", pivot="hinge")
+s.animate("lid", "open", turn=("x", -100), seconds=0.8)
+s.assemble()   # tek satırda parçalı görünüm
+```
+
+- Hareketler GLB'nin içinde gelir. Blender 4.5 kemikleriyle birlikte açar, tarayıcıdaki görüntüleyicide her biri için bir düğme vardır.
+- Her hareket teslimden önce oynatılıp denetlenir. Kasasının içinden geçen kapı ya da yuvasından çıkan çekmece kabul edilmez.
+- Betiğe kamera çekimleri de yazılabilir. `meshwork film` bunları yatay ya da 9:16 MP4 yapar; altyazı, hareket bulanıklığı ve kendi müziğinle.
+
+[Bu kısa filmin betiği](examples/little_gardener/model.py) · `meshwork docs animation`
+
+<br clear="right"/>
+
+## Önce kendin dene
+
+`git` ve [uv](https://docs.astral.sh/uv/getting-started/installation/) gerekir. Python'u uv getirir. Bu komut galerideki atari kabinini yapar ve tarayıcıda açar:
+
+```bash
+uvx --from git+https://github.com/HakanBabus/Meshwork meshwork demo --open
+```
+
+Görsel çıkmazsa aynı şekilde `meshwork doctor` çalıştır. Neyin eksik olduğunu söyler.
+
+<details>
+<summary><b>Claude Code eklentisi olarak kur</b></summary>
+
+<br/>
+
+```bash
+claude plugin marketplace add HakanBabus/Meshwork
+claude plugin install meshwork@meshwork
+```
+
+Beceri ve MCP sunucusu birlikte gelir. Sonra modeli istemen yeter.
+
+</details>
 
 ## Ajanlar için
 
-1. **Kur.** `git` ve [uv](https://docs.astral.sh/uv/getting-started/installation/) gerekir. Python'u uv getirir.
-
-   ```bash
-   git clone https://github.com/HakanBabus/Meshwork.git
-   cd Meshwork
-   uv sync
-   ```
+1. **Kur.** İndirilecek depo yok. `git` ve [uv](https://docs.astral.sh/uv/getting-started/installation/) yeter.
 
 2. **Oku:** [`skills/meshwork/SKILL.md`](skills/meshwork/SKILL.md), yaklaşık 1.700 token. Gereken tek dosya bu. `src/` klasörünü okuma.
 3. **Yap.** Komutu çalıştır, yazdığı tek `NEXT:` adımını uygula, `SHIPPED` diyene kadar tekrarla.
 
    ```bash
-   uv run -q meshwork forge output/my_model
+   uvx -q --from git+https://github.com/HakanBabus/Meshwork meshwork forge output/my_model
    ```
 
 4. **Göster:** Kullanıcıya `hero.png` görselini ve `model.glb` bağlantısını ver. Kayıtları kendine sakla.
 
-API için `uv run -q meshwork docs <konu>`. Görseller OpenGL 4.3 ister, önizlemeye 3.3 yeter. Ekran kartı yoksa Mesa ile de çalışır, yalnızca yavaşlar.
+API için aynı şekilde `meshwork docs <konu>`. Görseller OpenGL 4.3 ister, önizlemeye 3.3 yeter. Ekran kartı yoksa Mesa ile de çalışır, yalnızca yavaşlar.
 
 <details>
 <summary><b>MCP ile kullan</b></summary>
 
 <br/>
 
-Yedi araç var, depoyu indirmek gerekmez. `forge` ile başla.
+Yedi araç var. `forge` ile başla.
 
 ```json
 {
   "mcpServers": {
     "meshwork": {
       "command": "uvx",
-      "args": ["--from", "meshwork[mcp] @ git+https://github.com/HakanBabus/Meshwork", "meshwork-mcp"]
+      "args": ["--from", "git+https://github.com/HakanBabus/Meshwork", "--with", "mcp", "meshwork-mcp"]
     }
   }
 }
 ```
 
-Bütün araçlar ve depodan çalıştırma: [docs/MCP_SETUP.md](docs/MCP_SETUP.md)
+Bütün araçlar, depodan çalıştırma ve sık sorunların çözümü: [docs/MCP_SETUP.md](docs/MCP_SETUP.md)
 
 </details>
 
 ## İş sağlam olana kadar hayır der
 
 ```console
-$ uv run -q meshwork forge examples/chronograph
+$ meshwork forge examples/chronograph
 brief > build 4.0s > spec > MESH FAIL
   - OPEN_EDGES buckle: 6 open boundary edges in float32 precision.
 NEXT: fix the geometry in model.py.
@@ -127,6 +169,7 @@ Bütün görseller yerleşik ışın izleyiciden, rötuşsuz çıktı.
 - **Şekiller:** pahlı katılar, süpürme, loft, torna, boole işlemleri, SDF, kumaş ve yastık
 - **Dünyalar:** aşınmış arazi, nehir, ağaç, kaya, ot ve on binlerce kopya
 - **Yüzeyler:** ahşap, metal, deri, taş, dokuma kumaş ve etiketlerle çizimler için tuval
+- **Hareket:** eklemler, anahtar kareler, yol takibi, parçayı büken kemikler, parçalı görünüm ve video
 - **Dosyalar:** GLB, glTF, USDZ, OBJ, STL, PLY, 3MF ve STEP (düz yüzeyli)
 
 Temel kurulum 68 MB. Atari kabini betikten dokulu GLB'ye yaklaşık 3 saniyede çıkar. <sub>(Windows dizüstü, Python 3.12)</sub>
@@ -135,15 +178,15 @@ Temel kurulum 68 MB. Atari kabini betikten dokulu GLB'ye yaklaşık 3 saniyede �
 
 | | Blender | [Sculta](https://github.com/wrong-nebula/sculta) | **Meshwork** |
 | :-- | :-- | :-- | :-- |
-| **Ne için seç** | heykel, karakter, animasyon | CAD tarzı parça, minik kurulum | **ajanların yaptığı bitmiş model ve sahneler** |
+| **Ne için seç** | heykel, organik karakter, her tür animasyon | CAD tarzı parça, minik kurulum | **ajanların yaptığı bitmiş model ve sahneler** |
 | **Ajan ne yazar** | `bpy` | kendine özgü bir dil | **düz Python** |
 | **Yarım işi durdurur mu** | hayır | geometri kontrolü ve lint | **altı kapı, iki görsel inceleme** |
 | **Doku** | düğümler, boyama, baking | düz malzeme değerleri | **prosedürel, ayrıca çizim** |
 | **Final görsel** | Cycles, EEVEE | CPU önizlemesi | **GPU ışın izleyici** |
-| **Oyun için LOD** | elle | elle | **otomatik** |
+| **Oyun için LOD ve çarpışma** | elle | elle | **otomatik** |
 | **Lisans** | GPL | GPL-3.0 | **MIT** |
 
-Meshwork'te iskelet, animasyon ve pürüzsüz CAD yüzeyi yok. <sub>Sculta bilgileri kendi README'sinden; üçünü birbiriyle ölçmedik. [Uzun karşılaştırma](docs/VS_SCULTA.md)</sub>
+Meshwork'te yüz mimikleri, kas, kumaş fiziği ve pürüzsüz CAD yüzeyi yok. <sub>Sculta bilgileri kendi README'sinden; üçünü birbiriyle ölçmedik. [Uzun karşılaştırma](docs/VS_SCULTA.md)</sub>
 
 ---
 

@@ -1,0 +1,12 @@
+{
+  "name": "meshwork",
+  "owner": { "name": "HakanBabus" },
+  "description": "3D models your AI agent can actually finish.",
+  "plugins": [
+    {
+      "name": "meshwork",
+      "source": "./",
+      "description": "Build finished, textured, watertight 3D models as Python scripts. Exports GLB with LODs and a path-traced picture."
+    }
+  ]
+}

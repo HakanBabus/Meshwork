@@ -180,3 +180,33 @@ def test_viewer_gives_metals_something_to_reflect(tmp_path, scene):
 
     html = write_html_viewer(scene.export(tmp_path / "v.glb", merge=True)).read_text(encoding="utf-8")
     assert "RoomEnvironment" in html and "scene.environment" in html
+
+
+def test_lods_reduce_textured_and_coloured_parts_without_moving_their_artwork():
+    """Parts with their own texture coordinates or vertex colours used to keep every triangle."""
+    ball = sphere(0.5, 4)
+    ball.uvs, ball.uv_mode = ball.vertices[:, :2] + 0.5, "preserve"
+    tinted = sphere(0.5, 4)
+    tinted.vertex_colors = np.column_stack([tinted.vertices + 0.5, np.ones(len(tinted.vertices))])
+    s = Scene("lods")
+    s.add("printed", ball, mat_paint("a", (0.5, 0.5, 0.5)))
+    s.add("tinted", tinted, mat_paint("b", (0.5, 0.5, 0.5)), pos=(2, 0, 0))
+    slim = simplify_scene(s, 0.2)
+    for name in s.parts:
+        mesh = slim.parts[name].mesh
+        assert mesh.triangle_count <= 0.2 * s.parts[name].mesh.triangle_count
+        assert mesh.topology_stats()["open_edges"] == 0
+    printed, coloured = slim.parts["printed"].mesh, slim.parts["tinted"].mesh
+    assert np.allclose(printed.uvs, printed.vertices[:, :2] + 0.5, atol=0.02)  # LODs may move a surface by 2% at most
+    assert np.allclose(coloured.vertex_colors[:, :3], coloured.vertices + 0.5, atol=0.02)  # LODs may move a surface by 2% at most
+
+
+def test_lods_reduce_a_part_with_a_texture_seam():
+    tube = cylinder(0.3, 1.0, segments=96, bevel=0.02)
+    pos, faces, _, uvs, _ = tube.prepare_for_render()  # split along the seam, as in a finished file
+    part = MeshData(pos.astype(float), faces, uvs=uvs.astype(float), uv_mode="preserve")
+    s = Scene("seam")
+    s.add("tube", part, mat_paint("a", (0.5, 0.5, 0.5)))
+    slim = simplify_scene(s, 0.3).parts["tube"].mesh
+    assert slim.triangle_count < 0.5 * part.triangle_count
+    assert slim.uvs.min() >= uvs.min() - 1e-5 and slim.uvs.max() <= uvs.max() + 1e-5

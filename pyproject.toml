@@ -9,6 +9,19 @@ description = "Agent-native procedural 3D modeling engine, spatial auditor, and 
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
+keywords = ["3d", "3d-modeling", "ai-agents", "gamedev", "glb", "gltf", "mcp", "procedural-generation", "text-to-3d"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Games/Entertainment",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Topic :: Multimedia :: Graphics :: 3D Rendering",
+]
 dependencies = [
     "numpy>=1.26",
     "manifold3d>=3.2",
@@ -21,13 +34,18 @@ dependencies = [
 
 [project.optional-dependencies]
 mcp = ["mcp>=1.2"]
+film = ["imageio-ffmpeg>=0.5"]
 repair = ["trimesh>=4.4", "scipy>=1.12", "networkx>=3.0"]
 dev = [
-    "meshwork[mcp,repair]",
+    "meshwork[mcp,repair,film]",
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "pygltflib>=1.16",
 ]
+
+[project.urls]
+Repository = "https://github.com/HakanBabus/Meshwork"
+Documentation = "https://github.com/HakanBabus/Meshwork/blob/master/skills/meshwork/SKILL.md"
 
 [project.scripts]
 meshwork = "meshwork.cli:main"
@@ -35,6 +53,16 @@ meshwork-mcp = "meshwork.cli:mcp_entry"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/meshwork"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"examples/arcade_cabinet/model.py" = "meshwork/demo_model.py"  # `meshwork demo`
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "skills", "examples/arcade_cabinet/model.py", "README.md", "LICENSE"]
+
+[tool.uv]
+# Rebuild when the source changes. By default uv looks at this file only, so `uvx --from <folder>` kept running old code.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }, { file = "examples/arcade_cabinet/model.py" }]
 
 [tool.ruff.lint]
 select = ["F", "E9", "B"]

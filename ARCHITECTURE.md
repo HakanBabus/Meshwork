@@ -9,7 +9,7 @@ Meshwork targets procedural assets and environments that agents can assemble, in
 | Part placement | Relational placement, alignment and clearance queries | Named mating frames via `attach`, `seat_on`, and `align`. Curves can expose `start`, `mid`, and `end` sockets. |
 | Props and environments | Polyhedral primitives, sweeps, lofts and subdivision. World generation and full PBR rendering have separate companion tools. | Parallel-transport sweeps, lofts, Loop subdivision, SDF, eroded terrain and GPU-instanced scatter with procedural PBR maps |
 | Inspection | CPU studio previews, section queries, engineering SVG drawings and assembly lint | GPU PBR, Part-ID, cutaways, minimaps, isolated assets, free cameras and tours. Spatial audit uses approximate contact sampling. |
-| Agent runtime | Native Rust or WASM CLI with a constrained language and transaction tools | Python scripts, six MCP tools and progressive docs. GPU previews require an OpenGL context. |
+| Agent runtime | Native Rust or WASM CLI with a constrained language and transaction tools | Python scripts, seven MCP tools and progressive docs. GPU previews require an OpenGL context. |
 
 Sculta feature details are documented in its [v0.4.7 language and formats reference](https://github.com/wrong-nebula/sculta/blob/v0.4.7/docs/reference/language-and-formats.md) and [CLI reference](https://github.com/wrong-nebula/sculta/blob/v0.4.7/docs/reference/cli.md).
 
@@ -18,7 +18,7 @@ Sculta feature details are documented in its [v0.4.7 language and formats refere
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                    AGENT INTERFACES (Token-Optimized)                   │
-│  [6-Tool MCP Server]   [CLI: meshwork]    [Python DSL]   [SKILL.md]     │
+│  [7-Tool MCP Server]   [CLI: meshwork]    [Python DSL]   [SKILL.md]     │
 └──────────────┬──────────────────────────────────────────┬───────────────┘
                ▼                                          ▼
 ┌──────────────────────────────────────────┐ ┌────────────────────────────┐
@@ -69,6 +69,12 @@ A two-level BVH is built in NumPy and traced in an OpenGL 4.3 compute shader. In
 
 Without OpenGL 4.3, `forge` falls back to the raster renderer.
 
+### Motion and film
+
+`scene/motion.py` holds the maths: a `Mover` is a node with a pivot, a parent, and a list of moves. A bone is a mover without parts, so rigid parts and bending parts share one system. `Scene.pose_matrices` gives one world matrix per mover, the identity at rest, and everything else reads that: `posed()`, the glTF writer, the audit, and the film.
+
+`scene/clearance.py` plays each clip and compares how deep parts cut into each other with how deep they sat at rest. `render/film.py` streams pictures to FFmpeg. The path tracer uploads geometry once. For each picture it rewrites only the instance rows and the small tree above them, and for a bent part its triangles and box sizes. Each light sample gets its own moment within the open shutter, which gives motion blur at no extra cost.
+
 ## 5. Forge (`forge.py`, `scene/critique.py`)
 
 `run_forge` is a state machine over plain files. Each call reruns the gates in order and returns the first failure with one next step, so an agent can lose its context and continue from the folder.
@@ -78,5 +84,7 @@ Reviews are tied to a hash of geometry, placement, and materials. Changing the m
 ## 6. Dependencies and export
 
 The core needs NumPy, Manifold3D, ModernGL, Pillow, Shapely, Earcut, and xatlas. Shapely, Earcut, and xatlas load on first use. `trimesh` and SciPy are only used to read outside files in `meshwork repair` (the `repair` extra), and the MCP SDK is the `mcp` extra.
+
+`simplify_scene` makes the LODs. Texture coordinates and vertex colours travel with the surface as Manifold vertex properties, so printed parts shrink too. `io/collision.py` wraps the parts in convex shapes and joins pairs that fill little empty space. CI runs the official Khronos validator on the exports.
 
 `io/formats.py` writes every format directly. Repeated objects share one mesh in GLB, 3MF, and USDZ. Material colours are sRGB inside Meshwork and are converted to linear light for glTF and USD. STEP output is AP214 with one faceted solid per closed shell, and coplanar triangle pairs merged into quads.

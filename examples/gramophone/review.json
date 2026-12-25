@@ -1,5 +1,5 @@
-{"digest": "bd236a27cf", "findings": [
- "serial plate now sits uncovered on the left panel and reads correctly (checked with a separate left-side path trace)",
- "elbow, brake lever, sound box and crank grip hold up in close-up",
+{"digest": "165b2e38d7", "findings": [
+ "crank arm used to fold over itself at both bends; it now curves smoothly from the escutcheon into the grip",
+ "elbow, sound box, needle and name plate hold up in close-up",
  "deck ray fleck is a little busy at a distance but reads as quarter-sawn oak; no change needed"],
  "weakest": ["cabinet_deck"], "verdict": "ship"}

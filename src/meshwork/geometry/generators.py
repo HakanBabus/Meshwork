@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import replace
 from typing import Callable, Sequence
 
@@ -318,6 +319,19 @@ def _align_ring_seam(prev_ring3: np.ndarray, cur_ring3: np.ndarray) -> np.ndarra
     return best_ring
 
 
+def _warn_if_folded(rings: np.ndarray, origins: np.ndarray, closed: bool) -> None:
+    """Warn when some edge of a sweep runs backwards, because a bend is tighter than the profile is wide."""
+    if closed:
+        rings, origins = np.concatenate([rings, rings[:1]]), np.concatenate([origins, origins[:1]])
+    along = np.diff(origins, axis=0)
+    length = np.linalg.norm(along, axis=1)
+    moved = np.einsum("imk,ik->im", np.diff(rings, axis=0), along) / np.maximum(length, 1e-12)[:, None] ** 2
+    back = np.nonzero((moved.min(axis=1) < -0.02) & (length > 1e-9))[0]
+    if len(back):
+        at = ", ".join(f"{x:.3g}" for x in origins[back[0]])
+        warnings.warn(f"This sweep folds over itself near ({at}): the bend is tighter than the profile is wide. Widen the bend or use a thinner profile.", stacklevel=3)
+
+
 def sweep(
     profile: Profile2D,
     curve: Curve3D,
@@ -381,6 +395,8 @@ def sweep(
     verts = np.vstack(rings3)
     uvs = np.vstack(uvs_list).astype(np.float32)
     faces: list[list[int]] = []
+
+    _warn_if_folded(np.asarray(rings3), np.asarray([fr.origin for fr in frames]), curve.closed)
 
     n_rings = len(rings3)
     n_segs = n_rings if curve.closed else (n_rings - 1)

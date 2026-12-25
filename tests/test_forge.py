@@ -217,3 +217,24 @@ def test_critique_flags_coplanar_faces_only_when_visible():
     assert flagged(scene(0.0, wall=False))
     assert not flagged(scene(0.01, wall=False))
     assert not flagged(scene(0.0, wall=True))
+
+
+def test_clips_named_in_the_brief_are_required_and_part_of_the_digest():
+    from meshwork import Scene, box
+    from meshwork.forge import BRIEF_TEMPLATE, _check_spec, _check_types, scene_digest
+
+    s = Scene("lid")
+    s.add("lid", box(0.1, 0.1, 0.1, bevel=0.01))
+    brief = {**BRIEF_TEMPLATE, "size_m": {"w": 0.1, "h": 0.1, "d": 0.1}, "clips": ["open"]}
+    assert not _check_types(brief)
+    assert any("clips missing: open" in p for p in _check_spec(s, brief))
+    still = scene_digest(s)
+    s.movable("lid", "lid", pivot="lid")
+    assert scene_digest(s) == still
+    s.animate("lid", "open", turn=("x", 90))
+    assert _check_spec(s, brief) == []
+    first = scene_digest(s)
+    s.animate("lid", "open", slide=(0, 0.1, 0))
+    assert len({still, first, scene_digest(s)}) == 3
+    assert any(p.startswith("clips") for p in _check_types({**brief, "clips": "open"}))
+    assert any(p.startswith("film_size") for p in _check_types({**brief, "film_size": "tall"}))

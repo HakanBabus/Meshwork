@@ -67,6 +67,7 @@ from .geometry import (
     wedge,
 )
 from .io import (
+    collision_scene,
     export_scene,
     inspect_mesh_file,
     repair_mesh_file,
@@ -122,6 +123,7 @@ from .render import (
     LIGHTING_PRESETS,
     render_camera_shot,
     render_catalog_sheet,
+    render_film,
     render_isolate_sheet,
     render_photo,
     render_sheet,
@@ -187,6 +189,7 @@ __all__ = [
     "__version__",
     "audit_scene",
     "box",
+    "collision_scene",
     "cantilever_truss_beam",
     "capsule",
     "cone",
@@ -261,6 +264,7 @@ __all__ = [
     "procedural_rock",
     "render_camera_shot",
     "render_catalog_sheet",
+    "render_film",
     "render_isolate_sheet",
     "render_photo",
     "render_sheet",

@@ -119,6 +119,22 @@ def mat4_trs(
     return mat4_translate(px, py, pz) @ mat4_rotate_euler(rx, ry, rz) @ mat4_scale(sx, sy, sz)
 
 
+def quat_about(axis: Vec3Like, deg: float) -> np.ndarray:
+    """Quaternion (x, y, z, w) for a turn about an axis."""
+    half = math.radians(deg) * 0.5
+    return np.array([*(normalize(as_vec3(axis)) * math.sin(half)), math.cos(half)])
+
+
+def quat_multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The turn `b` followed by the turn `a`."""
+    return np.array([*(a[3] * b[:3] + b[3] * a[:3] + np.cross(a[:3], b[:3])), a[3] * b[3] - a[:3] @ b[:3]])
+
+
+def mat4_from_quat(q: np.ndarray) -> np.ndarray:
+    sine = float(np.linalg.norm(q[:3]))
+    return mat4_rotate_axis_angle(q[:3], math.degrees(2.0 * math.atan2(sine, q[3]))) if sine > 1e-12 else mat4_identity()
+
+
 def mat4_rotate_axis_angle(axis: Vec3Like, deg: float) -> np.ndarray:
     a = normalize(as_vec3(axis))
     if np.linalg.norm(a) < 1e-9 or abs(deg) < 1e-12:

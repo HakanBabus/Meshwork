@@ -23,7 +23,14 @@ def get_context() -> moderngl.Context:
                 return _CTX
             except Exception as exc:
                 errors.append(f"GL {version} {kwargs or 'default'}: {exc}")
-    raise RuntimeError("Meshwork needs OpenGL 3.3 or newer to render. Tried: " + "; ".join(errors))
+    fix = " On a server or container without a GPU, install software OpenGL: apt-get install -y libegl1 libgl1 libgl1-mesa-dri libgles2." if sys.platform.startswith("linux") else " Update the graphics driver."
+    raise RuntimeError(f"Meshwork needs OpenGL 3.3 or newer to render.{fix} Tried: {'; '.join(errors)}")
+
+
+def is_software() -> bool:
+    """True when the processor draws the pictures, as in most containers. Path tracing then takes minutes instead of seconds."""
+    name = get_context().info["GL_RENDERER"].lower()
+    return any(word in name for word in ("llvmpipe", "softpipe", "swiftshader", "basic render"))
 
 
 def supports_path_tracing() -> bool:

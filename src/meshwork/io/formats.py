@@ -10,6 +10,8 @@ import re
 import struct
 import zipfile
 from collections.abc import Iterator
+from copy import copy
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from ..materials.pbr import Material
 from ..materials.procedural import warm_textures
 from ..scene.scene import Scene
 
+GENERATOR = "Meshwork (https://github.com/HakanBabus/Meshwork)"  # shown by engines and viewers as the source of the file
 _WHITE = (1.0, 1.0, 1.0, 1.0)
 _Z_UP = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
 
@@ -86,7 +89,7 @@ class _Gltf:
         self.primitives: dict[tuple[int, int], dict[str, Any]] = {}
         self.keep: list[Any] = []  # ids are only unique while the objects are alive
         self.used: set[str] = set()
-        self.tree: dict[str, Any] = {"asset": {"version": "2.0", "generator": "Meshwork"}, "scene": 0, "scenes": [{"nodes": []}]}
+        self.tree: dict[str, Any] = {"asset": {"version": "2.0", "generator": GENERATOR}, "scene": 0, "scenes": [{"nodes": []}]}
 
     def add(self, key: str, value: dict[str, Any]) -> int:
         items = self.tree.setdefault(key, [])
@@ -101,7 +104,7 @@ class _Gltf:
         self.blob += data
         return self.add("bufferViews", view)
 
-    def accessor(self, arr: np.ndarray, kind: str, component: int, target: int, bounds: bool = False, normalized: bool = False) -> int:
+    def accessor(self, arr: np.ndarray, kind: str, component: int, target: int | None = None, bounds: bool = False, normalized: bool = False) -> int:
         acc: dict[str, Any] = {"bufferView": self.view(arr.tobytes(), target), "componentType": component, "count": len(arr), "type": kind}
         if bounds:
             acc["min"], acc["max"] = arr.min(axis=0).tolist(), arr.max(axis=0).tolist()
@@ -201,17 +204,13 @@ def _merged_nodes(g: _Gltf, scene: Scene) -> list[int]:
 
     See-through parts stay separate so engines can sort them, and big repeats stay instanced.
     """
-    owner: dict[str, str] = {}
-    pivots: dict[str, np.ndarray] = {}
-    for label, (patterns, pivot) in scene.moving.items():
-        parts, groups = scene.match_names(patterns)
-        for hit in parts + groups:
-            owner.setdefault(hit, label)
-        pivots[label] = scene.pivot_point(pivot)
+    owner = scene.mover_of()
+    pivots = {label: scene.pivot_point(m.pivot) for label, m in scene.moving.items()}
     big = {n for n, grp in scene.instances.items() if grp.total_triangles > 20_000 and grp.instance_count > 1}
     batches: dict[str, dict[tuple[int, bool], list[tuple]]] = {}
     loose: dict[str, list[int]] = {}
     base = scene.name if scene.name not in scene.moving else f"{scene.name}_body"
+    scene, bendy = _split_skins(scene)
     for source, name, mesh, mat, m, tint in _sourced(scene):
         label = owner.get(source, base)
         shift = np.eye(4)
@@ -226,31 +225,135 @@ def _merged_nodes(g: _Gltf, scene: Scene) -> list[int]:
         faces = faces if np.linalg.det(local[:3, :3]) >= 0 else faces[:, ::-1]
         key = (g.material(mat, tint, colors is not None), colors is not None)
         batches.setdefault(label, {}).setdefault(key, []).append((pos @ local[:3, :3].T + local[:3, 3], faces, normals, uvs, colors))
-    nodes = []
-    for label in [base, *scene.moving]:
-        if label not in batches and label not in loose:
-            continue
-        node: dict[str, Any] = {"name": label}
-        if label in pivots:
-            node["translation"] = [float(x) for x in pivots[label]]
+    meshes: dict[str, int] = {}
+    for label in batches:
         primitives = []
         for (material, tinted), items in batches.get(label, {}).items():
             pos, faces, normals, uvs, colors = zip(*items)
             start = np.cumsum([0, *(len(p) for p in pos[:-1])])
             joined = np.concatenate([f.astype(np.int64) + o for f, o in zip(faces, start)])
             primitives.append({**g.primitive(np.concatenate(pos), joined, np.concatenate(normals), np.concatenate(uvs), np.concatenate(colors) if tinted else None), "material": material})
-        if primitives:
-            node["mesh"] = g.add("meshes", {"name": label, "primitives": primitives})
-        if label in loose:
-            node["children"] = loose[label]
-        nodes.append(g.add("nodes", node))
-    return nodes
+        meshes[label] = g.add("meshes", {"name": label, "primitives": primitives})
+    still = []
+    if base in meshes or base in loose:
+        node: dict[str, Any] = {"name": base}
+        if base in meshes:
+            node["mesh"] = meshes[base]
+        if base in loose:
+            node["children"] = loose[base]
+        still.append(g.add("nodes", node))
+    return still + _group_nodes(g, scene, meshes, loose, bendy)
+
+
+def _separate_nodes(g: _Gltf, scene: Scene) -> list[int]:
+    """One node per part. With animation clips, moving parts hang under the node of their group."""
+    if not scene.clips() and not scene.skins:
+        return [_node(g, *item) for item in _placed(scene)]
+    scene, bendy = _split_skins(scene)
+    owner = scene.mover_of()
+    roots: list[int] = []
+    held: dict[str, list[int]] = {}
+    for source, name, mesh, mat, m, tint in _sourced(scene):
+        label = owner.get(source)
+        if label is None:
+            roots.append(_node(g, name, mesh, mat, m, tint))
+            continue
+        shift = np.eye(4)
+        shift[:3, 3] = -scene.pivot_point(scene.moving[label].pivot)
+        held.setdefault(label, []).append(_node(g, name, mesh, mat, shift @ m, tint))
+    return roots + _group_nodes(g, scene, {}, held, bendy)
+
+
+def _split_skins(scene: Scene) -> tuple[Scene, Scene | None]:
+    """The scene without the parts that bend, and the scene to read those from."""
+    if not scene.skins:
+        return scene, None
+    rest = copy(scene)
+    rest.parts = {n: p for n, p in scene.parts.items() if n not in scene.skins}
+    # Pivots may name a part that bends, so they are fixed here.
+    rest.moving = {k: replace(m, pivot=tuple(scene.pivot_point(m.pivot))) for k, m in scene.moving.items()}
+    return rest, scene
+
+
+def _skinned_node(g: _Gltf, scene: Scene, name: str, joints: dict[str, int]) -> int:
+    """A part that bends. Its corners are stored in world space, because glTF ignores the place of a skinned node."""
+    part, skin = scene.parts[name], scene.skins[name]
+    m = np.asarray(part.transform)
+    pos, faces, normals, uvs, colors = _render_mesh(part.mesh, part.material)
+    world = pos @ m[:3, :3].T + m[:3, 3]
+    normals = normals @ np.linalg.inv(m[:3, :3])
+    normals = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-20)
+    faces = faces if np.linalg.det(m[:3, :3]) >= 0 else faces[:, ::-1]
+    weights = scene.joint_weights(name, world)
+    four = np.argsort(-weights, axis=1, kind="stable")[:, :4]
+    pull = np.take_along_axis(weights, four, axis=1)
+    four = np.pad(np.where(pull > 0.0, four, 0), ((0, 0), (0, 4 - four.shape[1])))
+    pull = np.pad(pull, ((0, 0), (0, 4 - pull.shape[1]))).astype(np.float32)
+    pull /= pull.sum(axis=1, keepdims=True)
+    primitive = g.primitive(world, faces, normals, uvs, colors)
+    primitive["attributes"]["JOINTS_0"] = g.accessor(four.astype(np.uint16), "VEC4", 5123, 34962)
+    primitive["attributes"]["WEIGHTS_0"] = g.accessor(pull, "VEC4", 5126, 34962)
+    primitive["material"] = g.material(part.material, _WHITE, colors is not None)
+    back = np.tile(np.eye(4), (len(skin.joints), 1, 1))
+    for i, joint in enumerate(skin.joints):
+        back[i, :3, 3] = -scene.pivot_point(scene.moving[joint].pivot)
+    index = g.add("skins", {"name": name, "joints": [joints[j] for j in skin.joints], "inverseBindMatrices": g.accessor(back.transpose(0, 2, 1).astype(np.float32).reshape(-1, 16), "MAT4", 5126)})
+    return g.add("nodes", {"name": name, "mesh": g.add("meshes", {"name": name, "primitives": [primitive]}), "skin": index})
+
+
+def _group_nodes(g: _Gltf, scene: Scene, meshes: dict[str, int], children: dict[str, list[int]], bendy: Scene | None = None) -> list[int]:
+    """A node at the pivot of every moving group, carried groups inside their carrier, and the clips that move them."""
+    pulled = {j for skin in bendy.skins.values() for j in skin.joints} if bendy else set()
+    used = {c for label in ({*meshes, *children} & set(scene.moving)) | pulled for c in scene.carriers(label)}
+    order = sorted((label for label in scene.moving if label in used), key=lambda n: len(scene.carriers(n)))
+    rest = {}
+    for label in order:
+        mover = scene.moving[label]
+        rest[label] = scene.pivot_point(mover.pivot) - (scene.pivot_point(scene.moving[mover.parent].pivot) if mover.parent else 0.0)
+    made: dict[str, int] = {}
+    for label in reversed(order):  # what is carried comes first, so its carrier can list it
+        node: dict[str, Any] = {"name": label, "translation": [float(x) for x in rest[label]]}
+        if label in meshes:
+            node["mesh"] = meshes[label]
+        held = [*children.get(label, []), *(made[n] for n in order if scene.moving[n].parent == label)]
+        if held:
+            node["children"] = held
+        made[label] = g.add("nodes", node)
+
+    for clip, length in scene.clips().items():
+        samplers: list[dict[str, Any]] = []
+        channels: list[dict[str, Any]] = []
+        for label in order:
+            mover = scene.moving[label]
+            moves = [m for m in mover.moves if m.clip == clip]
+            if not moves:
+                continue
+            times = mover.key_times(clip, length)
+            turns, offsets, sizes = (np.array(x) for x in zip(*(mover.pose(clip, t) for t in times)))
+            for i in range(1, len(turns)):  # q and -q are the same turn: keep to the near one, so nothing spins the long way
+                if turns[i] @ turns[i - 1] < 0.0:
+                    turns[i] = -turns[i]
+            at = g.accessor(times.astype(np.float32)[:, None], "SCALAR", 5126, bounds=True)
+            tracks = []
+            if any(m.degrees for m in moves):
+                tracks.append(("rotation", turns, "VEC4"))
+            if any(any(m.slide) for m in moves):
+                tracks.append(("translation", rest[label] + offsets, "VEC3"))
+            if any(m.scale != (1.0, 1.0, 1.0) for m in moves):
+                tracks.append(("scale", sizes, "VEC3"))
+            for path, values, kind in tracks:
+                samplers.append({"input": at, "output": g.accessor(values.astype(np.float32), kind, 5126), "interpolation": "LINEAR"})
+                channels.append({"sampler": len(samplers) - 1, "target": {"node": made[label], "path": path}})
+        if channels:
+            g.add("animations", {"name": clip, "samplers": samplers, "channels": channels})
+    skins = [_skinned_node(g, bendy, name, made) for name in bendy.skins if bendy.parts[name].mesh.triangle_count] if bendy else []
+    return [made[label] for label in order if not scene.moving[label].parent] + skins
 
 
 def _build_gltf(scene: Scene, texture_limit: int | None, merge: bool = False) -> _Gltf:
     warm_textures(scene.materials())
     g = _Gltf(texture_limit)
-    g.tree["scenes"][0]["nodes"] = _merged_nodes(g, scene) if merge else [_node(g, *item) for item in _placed(scene)]
+    g.tree["scenes"][0]["nodes"] = _merged_nodes(g, scene) if merge else _separate_nodes(g, scene)
     if g.used:
         g.tree["extensionsUsed"] = sorted(g.used)
     if not g.tree["scenes"][0]["nodes"]:

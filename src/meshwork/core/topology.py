@@ -19,7 +19,7 @@ class LazyModule:
         try:
             module = importlib.import_module(name)
         except ModuleNotFoundError as exc:
-            raise ModuleNotFoundError(f"This feature needs '{name}'. Install it with: pip install \"meshwork[repair]\"") from exc
+            raise ModuleNotFoundError(f"This feature needs '{name}'. Install it with: uv sync --all-extras (in a clone), or pip install trimesh scipy networkx") from exc
         return getattr(module, attr)
 
 

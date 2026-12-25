@@ -1,7 +1,1 @@
-{
-  "digest": "e7f71753f7",
-  "verdict": "ship",
-  "findings": [
-    "earlier findings are fixed; no open issues at evidence resolution"
-  ]
-}
+{"digest": "db076af8b3", "findings": ["screen, bezel tubes and score text read sharply in close-up", "control panel labels are upright and the buttons sit in their rims", "the rear is plain but has its door, hinges, vents and power inlet, as on a real cabinet"], "verdict": "ship"}

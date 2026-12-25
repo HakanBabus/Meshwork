@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import copy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,37 @@ def _thin_leaves(mesh: MeshData, ratio: float) -> MeshData | None:
     return out
 
 
+def _surface_data(mesh: MeshData) -> np.ndarray | None:
+    """Texture coordinates and colours stored per vertex, which have to follow the surface when it is reduced."""
+    n = len(mesh.vertices)
+    columns = []
+    if mesh.uv_mode == "preserve" and mesh.uvs is not None and len(mesh.uvs) == n:
+        columns.append(mesh.uvs)
+    if mesh.vertex_colors is not None and len(mesh.vertex_colors) == n:
+        columns.append(mesh.vertex_colors)
+    return np.hstack(columns) if columns else None
+
+
+def _solid_with_data(mesh: MeshData, data: np.ndarray) -> Any:
+    """A Manifold solid whose vertices carry `data`. Copies of a vertex along a texture seam stay separate but are linked."""
+    import manifold3d as m3d
+
+    keys = np.round(mesh.vertices * 1e8).astype(np.int64)
+    _, first, group = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    lead = first[group.reshape(-1)]
+    copies = np.flatnonzero(lead != np.arange(len(lead)))
+    corner = lead[mesh.faces]
+    whole = (corner[:, 0] != corner[:, 1]) & (corner[:, 1] != corner[:, 2]) & (corner[:, 2] != corner[:, 0])
+    return m3d.Manifold(
+        m3d.Mesh(
+            vert_properties=np.hstack([mesh.vertices[lead], data]).astype(np.float32),
+            tri_verts=mesh.faces[whole].astype(np.uint32),
+            merge_from_vert=copies.astype(np.uint32),
+            merge_to_vert=lead[copies].astype(np.uint32),
+        )
+    )
+
+
 def simplify_scene(scene: Scene, ratio: float) -> Scene:
     """Return a copy with roughly `ratio` of the triangles, for game LODs. Parts keep their names, UV mode, and materials."""
     from ..geometry.csg import _to_manifold
@@ -37,7 +69,7 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
     span = float(np.linalg.norm(np.subtract(*scene.bounds()[::-1])))
     done: dict[int, Any] = {}
 
-    def reduce(mesh: Any, scale: float) -> Any:
+    def reduce(mesh: Any, scale: float, limit: float = 0.02) -> Any:
         if id(mesh) in done:
             return done[id(mesh)]
         out = _thin_leaves(mesh, ratio) if mesh.triangle_count >= 40 else None
@@ -45,11 +77,12 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
             done[id(mesh)] = out
             return out
         out = mesh
-        if mesh.triangle_count > 60 and mesh.uv_mode not in ("preserve", "xatlas") and mesh.vertex_colors is None:
+        if mesh.triangle_count > 60 and mesh.uv_mode != "xatlas":
             try:
-                solid = _to_manifold(mesh)
+                data = _surface_data(mesh)
+                solid = _to_manifold(mesh) if data is None else _solid_with_data(mesh, data)
                 tol = 2e-5 * span / scale
-                while tol < 0.02 * span / scale:  # never move a surface by more than 2% of the model
+                while tol < limit * span / scale:  # never move a surface by more than this share of the model
                     slim = solid.simplify(tol)
                     if slim.is_empty():
                         break
@@ -57,7 +90,13 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
                     out = mesh.copy()
                     out.vertices = np.asarray(raw.vert_properties[:, :3], dtype=np.float64)
                     out.faces = np.asarray(raw.tri_verts, dtype=np.int32)
-                    out.uvs = None
+                    out.uvs = out.vertex_colors = None
+                    if data is not None:
+                        kept = np.asarray(raw.vert_properties[:, 3:], dtype=np.float64)
+                        if mesh.uv_mode == "preserve" and mesh.uvs is not None:
+                            out.uvs = kept[:, :2]
+                        if mesh.vertex_colors is not None:
+                            out.vertex_colors = np.clip(kept[:, -mesh.vertex_colors.shape[1] :], 0.0, 1.0)
                     if out.triangle_count <= ratio * mesh.triangle_count:
                         break
                     tol *= 1.7
@@ -70,11 +109,11 @@ def simplify_scene(scene: Scene, ratio: float) -> Scene:
         return max(abs(float(np.linalg.det(np.asarray(m)[:3, :3]))) ** (1 / 3), 1e-9)
 
     lod = copy(scene)
-    lod.moving = {k: (pats, tuple(scene.pivot_point(at))) for k, (pats, at) in scene.moving.items()}  # LODs turn about the same points
+    lod.moving = {k: replace(m, pivot=tuple(scene.pivot_point(m.pivot))) for k, m in scene.moving.items()}  # LODs turn about the same points
     lod.parts = {}
     for name, part in scene.parts.items():
         lod.parts[name] = copy(part)
-        lod.parts[name].mesh = reduce(part.mesh, size(part.transform))
+        lod.parts[name].mesh = reduce(part.mesh, size(part.transform), 0.002 if "terrain" in part.tags else 0.02)  # things stand on terrain
     lod.instances = {}
     for name, grp in scene.instances.items():
         lod.instances[name] = copy(grp)

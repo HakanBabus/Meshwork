@@ -34,4 +34,4 @@ Sculta figures below come from its own README. We have not benchmarked the two a
 
 ## Where Meshwork is behind
 
-It is slower, larger to install, and supports fewer formats. Its STEP files are faceted, so a cylinder arrives in CAD as flat strips. It has no published cross-model benchmark yet. There is no rigging or animation.
+It is slower, larger to install, and supports fewer formats. Its STEP files are faceted, so a cylinder arrives in CAD as flat strips. It has no published cross-model benchmark yet. Animation covers joints, bones, and paths, but no face shapes or cloth physics.

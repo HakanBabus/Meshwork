@@ -9,6 +9,7 @@ import numpy as np
 
 from ..core.mesh import MeshData
 from ..core.topology import LazyModule, face_shells, inside, surface_distance
+from .clearance import check_motion
 from .contact import Groups, Solid, box_pairs, gap
 from .scene import InstanceGroup, Part, Scene
 
@@ -299,6 +300,8 @@ def audit_scene(
     if names:
         _check_support(scene, names, solids, copy_of, np.concatenate(boxes), part_count, pts_map, c_tol, g_tol, issues, contacts)
         _check_pieces(scene, names, solids, copy_of, np.concatenate(boxes), part_count, c_tol, issues)
+        if scene.clips():
+            issues += [AuditIssue("WARN", *found) for found in check_motion(scene, names, solids, copy_of, np.concatenate(boxes), c_tol)]
 
     return AuditReport(
         scene_name=scene.name,

@@ -14,6 +14,7 @@ import math
 import re
 import time
 import traceback
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ import numpy as np
 from PIL import Image
 
 from .render.environment import ENVIRONMENT_NAMES
+from .render.film import SIZES
 from .scene.critique import RULES, critique_scene
 from .scene.scene import Scene
 
@@ -36,6 +38,8 @@ BRIEF_TEMPLATE: dict[str, Any] = {
     "materials": [],
     "triangle_budget": 0,
     "checks": [],
+    "clips": [],
+    "film_size": "16:9",
     "closeup": [],
     "lighting": "studio",
     "reference_image": "",
@@ -71,6 +75,8 @@ def scene_digest(scene: Scene) -> str:
         for piece in grp.pieces:
             add(piece.mesh, piece.material, grp.transforms)
         h.update(repr(grp.colors).encode())
+    if scene.clips():
+        h.update(repr([(n, m.patterns, m.pivot, m.parent, m.moves) for n, m in scene.moving.items()] + list(scene.skins.items())).encode())
     return h.hexdigest()[:10]
 
 
@@ -102,6 +108,10 @@ def _check_types(b: dict[str, Any]) -> list[str]:
         bad.append('parts: lists of part names, like {"silhouette": ["body"], "structure": [...], "detail": [...]}')
     if not isinstance(b["sources"], list):
         bad.append("sources: a list of strings")
+    if not _names(b["clips"] or []):
+        bad.append('clips: names of the movements it needs, like ["open"], or [] when nothing moves')
+    if b["film_size"] not in SIZES:
+        bad.append(f"film_size: one of {', '.join(SIZES)}")
     if not isinstance(b["materials"], list):
         bad.append("materials: a list of finishes")
     if not _number(b["triangle_budget"] or 0) or (b["triangle_budget"] or 0) < 0:
@@ -174,6 +184,8 @@ def _check_spec(scene: Scene, b: dict[str, Any]) -> list[str]:
         missing = [n for n in names if not any(scene.match_names(n))]
         if missing:
             bad.append(f"{layer} parts missing: {', '.join(missing)}")
+    if missing := [c for c in b["clips"] or [] if c not in scene.clips()]:
+        bad.append(f"animation clips missing: {', '.join(missing)}. Use scene.movable() and scene.animate()")
     for c in b.get("checks", []):
         want, slack = float(c["expect"]), float(c.get("tol", 0.02))
         if "measure" in c:
@@ -289,11 +301,16 @@ def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> st
     plan = brief.get("_shots") or _plan_shots(scene, brief, [])
     shots = [_camera(scene, brief, label, focus, w / h) for label, focus in plan]
     lighting = brief.get("lighting", "studio")
+    clips = list(scene.clips())[:4]  # every movement at its widest point
+    posed = [scene.posed(c) for c in clips]
+    cameras = [_camera(p, {**brief, "camera": None}, "HERO", None, w / h) for p in posed]
     if supports_path_tracing():
         images, kind = get_tracer().render(scene, shots, (w, h), 24, lighting, bounces=6), "path traced"
+        images += [get_tracer().render(p, [c], (w, h), 24, lighting, bounces=6)[0] for p, c in zip(posed, cameras)]
     else:
         images, kind = _get_renderer().render_views(scene, shots, w, h, lighting=lighting)[0], "raster"
-    labels = [p[0] for p in plan]
+        images += [_get_renderer().render_views(p, [c], w, h, lighting=lighting)[0][0] for p, c in zip(posed, cameras)]
+    labels = [p[0] for p in plan] + [f"CLIP: {c}" for c in clips]
     ref = root / brief["reference_image"] if brief.get("reference_image") else None
     if ref is not None and ref.is_file():
         pic = Image.open(ref).convert("RGB")
@@ -381,13 +398,16 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
 
     t0 = time.perf_counter()
     try:
-        scene = load_scene_script(model_p)
+        with warnings.catch_warnings(record=True) as heard:
+            warnings.simplefilter("always", UserWarning)
+            scene = load_scene_script(model_p)
         if not scene.total_triangles():
             raise ValueError("build() returned an empty scene")
     except Exception as exc:
         lines = explain(exc, model_p.resolve())
         return stop("build", lines if len(lines) > 1 else ["model.py", *lines], "fix model.py.")
     passed.append(f"build {time.perf_counter() - t0:.1f}s")
+    advice = "".join(f"\nNOTE: {model_p.name}:{w.lineno}: {w.message}" for w in heard[:4] if issubclass(w.category, UserWarning))
 
     if problems := _check_spec(scene, brief):
         return stop("spec", problems, "make model.py match the brief. Change the brief only if a source proves it wrong.")
@@ -446,7 +466,7 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
         return stop(
             "look",
             [f"{sheet} is waiting for review (digest {digest}, round {len(state['rounds']) + 1})"],
-            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.' + ("" if state["rounds"] else _unchecked(brief)),
+            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.' + ("" if state["rounds"] else _unchecked(brief)) + advice,
         )
     if digest not in state["rounds"]:
         if not state["rounds"] and len(findings) < 3:
@@ -464,6 +484,7 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
     passed.append(f"look x{len(state['rounds'])}")
 
     if ship:
+        from .io.collision import collision_scene
         from .io.exporter import simplify_scene
         from .io.formats import draw_calls
         from .io.viewer import write_html_viewer
@@ -477,12 +498,21 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
                 slim = simplify_scene(scene, ratio)
                 slim.export(root / f"model_lod{level}.glb", texture_limit, merge=True)
                 lods += f" | model_lod{level}.glb {slim.total_triangles():,}"
+            shapes = collision_scene(scene)
+            if shapes.parts:
+                shapes.export(root / "model_collision.glb")
+                lods += f" | model_collision.glb {len(shapes.parts)} convex shapes"
         hero = root / "hero.png"
         if supports_path_tracing():
             scene.photo(hero, lighting=brief["lighting"], **(_camera(scene, brief, "HERO", None, 1.6)))
         else:
             scene.render(hero, mode="hero", lighting=brief["lighting"])
-        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles, {draw_calls(glb)} draw calls{lods}\nNEXT: show the user hero.png and say in a few plain lines what you made. Keep these logs out of the chat.{_unchecked(brief)}" + (
+        if scene.clips():
+            lods += f" | clips: {', '.join(scene.clips())}"
+        if scene.shots:
+            scene.film(root / "storyboard.png", size=brief["film_size"], lighting=brief["lighting"])
+            lods += f"\nstoryboard.png shows the {len(scene.shots)} shots. For the video run: meshwork film {model_p.as_posix()} -o {(root / 'film.mp4').as_posix()} --size {brief['film_size']} --lighting {brief['lighting']} --quality draft, then good"
+        return 0, f"{' > '.join(passed)} > SHIPPED\n{glb} | model.html | hero.png | {scene.total_triangles():,} triangles, {draw_calls(glb)} draw calls{lods}\nNEXT: show the user hero.png and say in a few plain lines what you made. Keep these logs out of the chat.{_unchecked(brief)}{advice}" + (
             f"\nNOTE: the brief changed after the first look. It was {json.dumps(first)}. Tell the user why." if first != pledge else ""
         )
     return 0, f"{' > '.join(passed)} > READY"

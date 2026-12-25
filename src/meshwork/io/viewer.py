@@ -46,6 +46,7 @@ _VIEWER_TEMPLATE = """<!DOCTYPE html>
     <button id="btnWire" onclick="toggleWire()">Wireframe</button>
     <button id="btnGrid" class="active" onclick="toggleGrid()">Grid</button>
   </div>
+  <div class="btn-row" id="clips"></div>
   <div id="parts"></div>
 </div>
 <script type="importmap">
@@ -99,6 +100,8 @@ scene.add(rim);
 const label = (obj) => obj.parent && obj.parent !== rootObj && obj.parent.isGroup && obj.material.name
   ? `${obj.parent.name} · ${obj.material.name}` : obj.name || 'mesh';
 
+let mixer = null;
+const clock = new THREE.Clock();
 let grid = null, rootObj = null, center = new THREE.Vector3(), radius = 1.0, wireOn = false;
 
 const raw = Uint8Array.from(atob(GLB_B64), c => c.charCodeAt(0));
@@ -140,6 +143,28 @@ new GLTFLoader().parse(raw.buffer, '', (gltf) => {
   document.getElementById('stats').textContent =
     `${Math.round(tris).toLocaleString()} tris | ${size.x.toFixed(3)} × ${size.y.toFixed(3)} × ${size.z.toFixed(3)} m`;
   window.setCam('hero');
+
+  // One button per animation clip. Clips named `loop` repeat; the others play forward, then back on the next click
+  mixer = gltf.animations.length ? new THREE.AnimationMixer(rootObj) : null;
+  for (const clip of gltf.animations) {
+    const action = mixer.clipAction(clip);
+    const repeats = /^(loop|cycle)|(loop|cycle)$/i.test(clip.name);
+    action.setLoop(repeats ? THREE.LoopRepeat : THREE.LoopOnce);
+    action.clampWhenFinished = true;
+    const btn = document.createElement('button');
+    btn.textContent = `▶ ${clip.name}`;
+    let forward = false;
+    btn.onclick = () => {
+      forward = !forward;
+      btn.classList.toggle('active', forward);
+      if (repeats) { action.paused = !forward; if (forward) action.play(); return; }
+      const from = action.isRunning() ? action.time : forward ? 0 : clip.duration;
+      action.reset().play();
+      action.time = from;
+      action.timeScale = forward ? 1 : -1;
+    };
+    document.getElementById('clips').appendChild(btn);
+  }
 });
 
 window.setCam = (preset) => {
@@ -167,7 +192,7 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-(function animate() { requestAnimationFrame(animate); controls.update(); renderer.render(scene, camera); })();
+(function animate() { requestAnimationFrame(animate); const step = clock.getDelta(); if (mixer) mixer.update(step); controls.update(); renderer.render(scene, camera); })();
 </script>
 </body>
 </html>

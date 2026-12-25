@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Iterator, Sequence
 
 import moderngl
 import numpy as np
@@ -18,6 +19,7 @@ from ..core.math3d import Vec3Like, as_vec3, normalize
 from ..core.mesh import MeshData
 from ..materials.pbr import Material
 from ..materials.procedural import warm_textures
+from ..scene.motion import bend
 from ..scene.scene import Scene
 from .bvh import build_bvh, pack_nodes
 from .context import get_context
@@ -134,6 +136,63 @@ def _to_display(hdr: np.ndarray, exposure: float, bloom: float, supersample: int
 
 
 @dataclass
+class _Body:
+    """One mesh of a part or instance group on the GPU, and what is needed to put it somewhere else."""
+
+    owner: str
+    root: int
+    material: int
+    lo: np.ndarray
+    hi: np.ndarray
+    tint: np.ndarray
+    glow: np.ndarray | None  # triangles that light the scene
+    emission: np.ndarray
+    skin: _BentBody | None = None
+
+
+@dataclass
+class _BentBody:
+    """A mesh that bends with joints: its shape at rest, and where its rows are on the GPU."""
+
+    points: np.ndarray  # world space
+    normals: np.ndarray
+    weights: np.ndarray
+    back: np.ndarray  # from world space to the part
+    faces: np.ndarray  # in the order of the tree
+    first_triangle: int
+    triangles: np.ndarray
+    attributes: np.ndarray
+    first_node: int
+    nodes: np.ndarray
+    leaves: np.ndarray
+    slots: np.ndarray  # first triangle of every leaf
+    levels: list[tuple[np.ndarray, np.ndarray]]  # inner nodes and their first child, from the bottom up
+
+    def shape(self, matrices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Bend, and give every box of the tree its new size. Returns the outer box."""
+        points = bend(self.points, self.weights, matrices) @ self.back[:3, :3].T + self.back[:3, 3]
+        mixed = np.einsum("vj,jab->vab", self.weights, np.linalg.inv(matrices[:, :3, :3]).transpose(0, 2, 1))
+        normals = np.einsum("vab,vb->va", mixed, self.normals) @ np.linalg.inv(self.back[:3, :3])
+        p = points[self.faces]
+        self.triangles[:, 0:3], self.triangles[:, 4:7], self.triangles[:, 8:11] = p[:, 0], p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+        self.attributes[:, 0:3] = _oct_encode(normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-20))[self.faces]
+        lo, hi = self.nodes[:, 0:3], self.nodes[:, 4:7]
+        lo[self.leaves] = np.minimum.reduceat(p.min(axis=1), self.slots, axis=0)
+        hi[self.leaves] = np.maximum.reduceat(p.max(axis=1), self.slots, axis=0)
+        for inner, child in self.levels:
+            lo[inner], hi[inner] = np.minimum(lo[child], lo[child + 1]), np.maximum(hi[child], hi[child + 1])
+        return lo[0].astype(np.float64), hi[0].astype(np.float64)
+
+
+def _tree_levels(first: np.ndarray, count: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    out, at = [], np.array([0])
+    while len(at := at[count[at] == 0]):
+        out.append((at, first[at]))
+        at = np.concatenate([first[at], first[at] + 1])
+    return out[::-1]
+
+
+@dataclass
 class _Upload:
     buffers: list[Any]
     env: Any
@@ -142,11 +201,78 @@ class _Upload:
     tlas_count: int
     lights: int
     transparent: bool
+    bodies: list[_Body]
+    transforms: dict[str, np.ndarray]
+
+    def place(self, moved: dict[str, np.ndarray]) -> None:
+        """Put parts somewhere else: `moved` holds an extra world matrix per part or instance group."""
+        transforms = {n: moved[n] @ m if n in moved and moved[n].ndim == 2 else m for n, m in self.transforms.items()}
+        for body in self.bodies:
+            if body.skin is not None and body.owner in moved:
+                skin = body.skin
+                body.lo, body.hi = skin.shape(moved[body.owner])
+                self.buffers[0].write(skin.nodes.tobytes(), offset=skin.first_node * 32)
+                self.buffers[1].write(skin.triangles.tobytes(), offset=skin.first_triangle * 48)
+                self.buffers[2].write(skin.attributes.tobytes(), offset=skin.first_triangle * 80)
+        inst, tlas, glow = _placement(self.bodies, transforms, self.tlas_root)
+        self.buffers[0].write(tlas.tobytes(), offset=self.tlas_root * 32)
+        self.buffers[3].write(inst.tobytes())
+        if len(glow):
+            self.buffers[7].write(glow.tobytes())
 
     def release(self) -> None:
         for b in self.buffers:
             b.release()
         self.env.release()
+
+
+def _placement(bodies: list[_Body], transforms: dict[str, np.ndarray], tlas_root: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Instance rows, the tree over them (always the same size), and the glowing triangles in world space."""
+    rows, lows, highs, lights = [], [], [], []
+    for body in bodies:
+        m = transforms[body.owner]
+        k = len(m)
+        row = np.zeros((k, 32), dtype=np.float32)
+        row[:, 0:12] = np.linalg.inv(m)[:, :3, :].reshape(k, 12)
+        row[:, 12:24] = m[:, :3, :].reshape(k, 12)
+        row.view(np.uint32)[:, 24] = body.root
+        row.view(np.uint32)[:, 25] = body.material
+        span = np.linalg.norm(body.hi - body.lo)
+        row[:, 26] = 0.012 * span * np.cbrt(np.abs(np.linalg.det(m[:, :3, :3])))  # widest edge rounding that suits this part
+        row[:, 28:32] = body.tint
+        rows.append(row)
+        c, e = (body.lo + body.hi) * 0.5, (body.hi - body.lo) * 0.5
+        wc = np.einsum("nij,j->ni", m[:, :3, :3], c) + m[:, :3, 3]
+        we = np.einsum("nij,j->ni", np.abs(m[:, :3, :3]), e)
+        pad = 1e-6 * (np.abs(wc) + we) + 1e-9
+        lows.append(wc - we - pad)
+        highs.append(wc + we + pad)
+        if body.glow is not None:
+            wp = np.einsum("nij,tcj->ntci", m[:, :3, :3], body.glow) + m[:, None, None, :3, 3]
+            wp = wp.reshape(-1, 3, 3)
+            light = np.zeros((len(wp), 16), dtype=np.float32)
+            light[:, 0:3] = wp[:, 0]
+            light[:, 4:7] = wp[:, 1] - wp[:, 0]
+            light[:, 7] = 0.5 * np.linalg.norm(np.cross(wp[:, 1] - wp[:, 0], wp[:, 2] - wp[:, 0]), axis=1)
+            light[:, 8:11] = wp[:, 2] - wp[:, 0]
+            light[:, 12:15] = body.emission
+            light[:, 15] = body.material
+            lights.append(light)
+    if not rows:
+        return np.zeros((0, 32), dtype=np.float32), np.zeros((0, 8), dtype=np.float32), np.zeros((0, 16), dtype=np.float32)
+    nmin, nmax, first, count, order = build_bvh(np.vstack(lows), np.vstack(highs), leaf_size=1)
+    inst = np.vstack(rows)[order]
+    tree = pack_nodes(nmin, nmax, first, count, tlas_root, 0)
+    tlas = np.zeros((2 * len(inst) + 1, 8), dtype=np.float32)
+    tlas[: len(tree)] = tree
+    glow = np.vstack(lights) if lights else np.zeros((0, 16), dtype=np.float32)
+    if len(glow):
+        power = glow[:, 12:15] @ np.array([0.2126, 0.7152, 0.0722]) * glow[:, 7].astype(np.float64)
+        total = max(float(power.sum()), 1e-30)
+        glow[:, 3] = np.cumsum(power) / total
+        glow[:, 11] = power / total
+        glow[-1, 3] = 1.0
+    return inst, tlas, glow
 
 
 class PathTracer:
@@ -175,17 +301,20 @@ class PathTracer:
         def visible(name: str) -> bool:
             return name not in hidden and (only is None or name in only)
 
-        draws: list[tuple[MeshData, Material, np.ndarray, np.ndarray]] = []
+        draws: list[tuple[str, MeshData, Material, np.ndarray]] = []
+        transforms: dict[str, np.ndarray] = {}
         for name, part in scene.parts.items():
             if visible(name) and part.mesh.triangle_count:
-                draws.append((part.mesh, part.material, part.transform[None], np.ones((1, 4))))
+                draws.append((name, part.mesh, part.material, np.ones((1, 4))))
+                transforms[name] = np.asarray(part.transform, dtype=np.float64)[None]
         for name, grp in scene.instances.items():
             if not visible(name) or not grp.transforms:
                 continue
             tint = np.asarray(grp.colors) if grp.colors is not None else np.ones((len(grp.transforms), 4))
+            transforms[name] = np.asarray(grp.transforms, dtype=np.float64)
             for piece in grp.pieces:
                 if piece.mesh.triangle_count:
-                    draws.append((piece.mesh, piece.material, np.asarray(grp.transforms), tint))
+                    draws.append((name, piece.mesh, piece.material, tint))
 
         nodes: list[np.ndarray] = []
         tris: list[np.ndarray] = []
@@ -197,14 +326,10 @@ class PathTracer:
         emission: list[np.ndarray] = []
         n_nodes = n_tris = n_tex = 0
         transparent = False
-        inst_rows: list[np.ndarray] = []
-        world_min: list[np.ndarray] = []
-        world_max: list[np.ndarray] = []
-        lights: list[np.ndarray] = []
+        bodies: list[_Body] = []
 
-        draws = list(draws)
-        warm_textures(mat for _, mat, _, _ in draws)
-        for mesh, mat, xf, tint in draws:
+        warm_textures(mat for _, _, mat, _ in draws)
+        for owner, mesh, mat, tint in draws:
             verts, faces, normals, uvs, vcol = mesh.prepare_for_render()
             if len(faces) == 0:
                 continue
@@ -249,6 +374,7 @@ class PathTracer:
             nmin, nmax, first, count, order = build_bvh(pos.min(axis=1), pos.max(axis=1))
             root = n_nodes
             nodes.append(pack_nodes(nmin, nmax, first, count, n_nodes, n_tris))
+            first_triangle = n_tris
             n_nodes += len(nmin)
             p = pos[order]
             f = faces[order]
@@ -267,62 +393,31 @@ class PathTracer:
             attrs.append(att)
             n_tris += len(f)
 
-            # --- instances
-            m = np.asarray(xf, dtype=np.float64)
-            inv = np.linalg.inv(m)
-            k = len(m)
-            rows = np.zeros((k, 32), dtype=np.float32)
-            rows[:, 0:12] = inv[:, :3, :].reshape(k, 12)
-            rows[:, 12:24] = m[:, :3, :].reshape(k, 12)
-            rows.view(np.uint32)[:, 24] = root
-            rows.view(np.uint32)[:, 25] = mid
-            span = np.linalg.norm(nmax[0] - nmin[0])
-            rows[:, 26] = 0.012 * span * np.cbrt(np.abs(np.linalg.det(m[:, :3, :3])))  # widest edge rounding that suits this part
-            rows[:, 28:32] = tint
-            inst_rows.append(rows)
-            c = (nmin[0] + nmax[0]) * 0.5
-            e = (nmax[0] - nmin[0]) * 0.5
-            wc = np.einsum("nij,j->ni", m[:, :3, :3], c) + m[:, :3, 3]
-            we = np.einsum("nij,j->ni", np.abs(m[:, :3, :3]), e)
-            pad = 1e-6 * (np.abs(wc) + we) + 1e-9
-            world_min.append(wc - we - pad)
-            world_max.append(wc + we + pad)
-
-            # --- mesh lights
-            if emission[mid].max() > 0.0 and k * len(f) <= 400_000:
-                wp = np.einsum("nij,tcj->ntci", m[:, :3, :3], p) + m[:, None, None, :3, 3]
-                wp = wp.reshape(-1, 3, 3)
-                area = 0.5 * np.linalg.norm(np.cross(wp[:, 1] - wp[:, 0], wp[:, 2] - wp[:, 0]), axis=1)
-                ok = area > 1e-12
-                row = np.zeros((int(ok.sum()), 16), dtype=np.float32)
-                row[:, 0:3] = wp[ok, 0]
-                row[:, 4:7] = wp[ok, 1] - wp[ok, 0]
-                row[:, 7] = area[ok]
-                row[:, 8:11] = wp[ok, 2] - wp[ok, 0]
-                row[:, 12:15] = emission[mid]
-                row[:, 15] = mid
-                lights.append(row)
+            # --- what can be placed again later
+            shines = emission[mid].max() > 0.0 and len(transforms[owner]) * len(f) <= 400_000
+            glow = p[np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) > 1e-14] if shines else None
+            bodies.append(_Body(owner, root, mid, nmin[0].astype(np.float64), nmax[0].astype(np.float64), tint, glow, emission[mid]))
+            if owner in scene.skins:
+                m = transforms[owner][0]
+                back = np.linalg.inv(m)
+                world = verts.astype(np.float64) @ m[:3, :3].T + m[:3, 3]
+                leaves = np.nonzero(count > 0)[0]
+                leaves = leaves[np.argsort(first[leaves])]
+                bodies[-1].skin = _BentBody(
+                    world, normals.astype(np.float64) @ back[:3, :3], scene.joint_weights(owner, world), back, f, first_triangle, tri.copy(), att.copy(),
+                    root, nodes[-1].copy(), leaves, first[leaves], _tree_levels(first, count),
+                )  # fmt: skip
 
         # --- top level
         env = get_environment(env_name)
-        if inst_rows:
-            wmin, wmax = np.vstack(world_min), np.vstack(world_max)
-            nmin, nmax, first, count, order = build_bvh(wmin, wmax, leaf_size=1)
-            tlas_root = n_nodes
-            nodes.append(pack_nodes(nmin, nmax, first, count, n_nodes, 0))
-            inst = np.vstack(inst_rows)[order]
-        else:
-            tlas_root, inst = 0, np.zeros((0, 32), dtype=np.float32)
-
-        light_rows = np.vstack(lights) if lights else np.zeros((0, 16), dtype=np.float32)
+        tlas_root = n_nodes
+        inst, tlas, light_rows = _placement(bodies, transforms, tlas_root)
+        nodes.append(tlas)
         if len(light_rows):
-            power = light_rows[:, 12:15] @ np.array([0.2126, 0.7152, 0.0722]) * light_rows[:, 7].astype(np.float64)
-            total = float(power.sum())
+            luminance = np.array([0.2126, 0.7152, 0.0722])
+            total = max(float(light_rows[:, 12:15] @ luminance @ light_rows[:, 7].astype(np.float64)), 1e-30)
             for mid in np.unique(light_rows[:, 15].astype(int)):
-                mats[mid][7] = float(emission[mid] @ np.array([0.2126, 0.7152, 0.0722])) / total
-            light_rows[:, 3] = np.cumsum(power) / total
-            light_rows[:, 11] = power / total
-            light_rows[-1, 3] = 1.0
+                mats[mid][7] = float(emission[mid] @ luminance) / total
 
         # --- environment and its importance table
         rad = env.radiance
@@ -350,9 +445,27 @@ class PathTracer:
             buf(cdf.astype(np.float32), 1, np.float32),
             buf(light_rows, 16, np.float32),
         ]
-        return _Upload(buffers, tex_env, (w, h), tlas_root, len(inst), len(light_rows), transparent)
+        return _Upload(buffers, tex_env, (w, h), tlas_root, len(inst), len(light_rows), transparent, bodies, transforms)
 
     # ------------------------------------------------------------ rendering
+    def _aim(self, shot: dict[str, Any], aspect: float) -> None:
+        eye, target = as_vec3(shot["eye"]), as_vec3(shot["target"])
+        fwd = normalize(target - eye)
+        up = as_vec3(shot.get("up", (0.0, 1.0, 0.0)))
+        if abs(float(fwd @ normalize(up))) > 0.999:
+            up = np.array([0.0, 0.0, -1.0])
+        right = normalize(np.cross(fwd, up))
+        self._set("u_eye", tuple(eye))
+        self._set("u_forward", tuple(fwd))
+        self._set("u_right", tuple(right))
+        self._set("u_up", tuple(np.cross(right, fwd)))
+        half = shot.get("ortho_half_h")
+        t = float(half) if half else math.tan(math.radians(float(shot.get("fov", 32.0))) * 0.5)
+        self._set("u_tan", (t * aspect, t))
+        self._set("u_ortho", int(bool(half)))
+        self._set("u_aperture", float(shot.get("aperture", 0.0)))
+        self._set("u_focus", float(shot.get("focus") or np.linalg.norm(target - eye)))
+
     def render(
         self,
         scene: Scene,
@@ -374,6 +487,32 @@ class PathTracer:
 
         `samples` counts rays per output pixel; they are spread over a `supersample` x `supersample` finer grid.
         """
+        return list(
+            self.stream(scene, shots, size, samples, lighting, bounces=bounces, ground=ground, bevel=bevel, denoise=denoise, exposure=exposure, hide=hide, solo=solo, supersample=supersample)
+        )
+
+    def stream(
+        self,
+        scene: Scene,
+        shots: Iterable[dict[str, Any]],
+        size: tuple[int, int],
+        samples: int,
+        lighting: str,
+        *,
+        bounces: int = 8,
+        ground: bool = True,
+        bevel: float | None = None,
+        denoise: bool = True,
+        exposure: float = 1.0,
+        hide: Sequence[str] | None = None,
+        solo: Sequence[str] | None = None,
+        supersample: int = 2,
+    ) -> Iterator[Image.Image]:
+        """Like `render`, but one picture at a time, with the geometry uploaded once.
+
+        A shot may hold `at`, a function from 0..1 (the time the shutter is open) to `(camera, moved)`: the camera as above,
+        and an extra world matrix for every part or group that moves. Each sample gets its own moment, which gives motion blur.
+        """
         samples = max(int(samples) // supersample**2, 4)
         env = get_environment(lighting)
         up_data = self._upload(scene, lighting, hide, solo)
@@ -382,7 +521,8 @@ class PathTracer:
         radius = max(float(np.linalg.norm(bmax - bmin)) * 0.5, 1e-3)
         centre = (bmin + bmax) * 0.5
         images = [self.ctx.texture((w, h), 4, dtype="f4") for _ in range(3)]
-        out: list[Image.Image] = []
+        ready: deque[Any] = deque()
+        finish = ThreadPoolExecutor(2)
         try:
             for i, b in enumerate(up_data.buffers):
                 b.bind_to_storage_buffer(i)
@@ -408,28 +548,20 @@ class PathTracer:
             self._set("u_bevel", min(radius * 0.004, 0.02) if bevel is None else float(bevel))
             self._set("u_eps", max(radius, float(np.abs(centre).max())) * 1.5e-5)
 
+            tile = 64  # later pictures start with the size that suited the first
             for shot in shots:
                 for tex in images:
                     tex.write(np.zeros((h, w, 4), dtype=np.float32).tobytes())
-                eye, target = as_vec3(shot["eye"]), as_vec3(shot["target"])
-                fwd = normalize(target - eye)
-                up = as_vec3(shot.get("up", (0.0, 1.0, 0.0)))
-                if abs(float(fwd @ normalize(up))) > 0.999:
-                    up = np.array([0.0, 0.0, -1.0])
-                right = normalize(np.cross(fwd, up))
-                self._set("u_eye", tuple(eye))
-                self._set("u_forward", tuple(fwd))
-                self._set("u_right", tuple(right))
-                self._set("u_up", tuple(np.cross(right, fwd)))
-                half = shot.get("ortho_half_h")
-                t = float(half) if half else math.tan(math.radians(float(shot.get("fov", 32.0))) * 0.5)
-                self._set("u_tan", (t * w / h, t))
-                self._set("u_ortho", int(bool(half)))
-                self._set("u_aperture", float(shot.get("aperture", 0.0)))
-                self._set("u_focus", float(shot.get("focus") or np.linalg.norm(target - eye)))
-                tile, slowest = 64, 0.0
+                moment = shot.get("at")
+                if moment is None:
+                    self._aim(shot, w / h)
+                slowest = 0.0
                 for s in range(samples):
                     self._set("u_frame", s)
+                    if moment is not None:
+                        camera, moved = moment((s + 0.5) / samples)
+                        self._aim(camera, w / h)
+                        up_data.place(moved)
                     for y in range(0, h, tile):
                         for x in range(0, w, tile):
                             self._set("u_offset", (x, y))
@@ -443,6 +575,8 @@ class PathTracer:
                     if s == 0:
                         while tile < _TILE and slowest < 0.06:
                             tile, slowest = tile * 2, slowest * 4
+                        while tile > 64 and slowest > 0.4:
+                            tile, slowest = tile // 2, slowest / 4
 
                 if denoise:
                     color = self.denoiser.run(*images, samples)
@@ -450,12 +584,16 @@ class PathTracer:
                 else:
                     color = np.frombuffer(images[0].read(), dtype=np.float32).reshape(h, w, 4)[..., :3] / samples
                 bloom = float(shot.get("bloom", env.bloom))
-                out.append(_to_display(color, env.exposure * exposure * float(shot.get("exposure", 1.0)), bloom, supersample))
+                ready.append(finish.submit(_to_display, color, env.exposure * exposure * float(shot.get("exposure", 1.0)), bloom, supersample))
+                if len(ready) > 2:  # colours are worked out while the GPU is busy with the next picture
+                    yield ready.popleft().result()
+            while ready:
+                yield ready.popleft().result()
         finally:
+            finish.shutdown()
             up_data.release()
             for tex in images:
                 tex.release()
-        return out
 
 
 _TRACER: PathTracer | None = None
@@ -469,10 +607,12 @@ def get_tracer() -> PathTracer:
 
 
 def frame_subject(
-    scene: Scene, view: str | Vec3Like, fov: float, aspect: float, focus: str | None = None, margin: float = 1.12
+    scene: Scene, view: str | Vec3Like, fov: float, aspect: float, focus: str | None = None, margin: float = 1.12, box: Any = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(eye, target)` that fits the bounding box of the scene, or of `focus`, tightly in frame."""
-    if focus:
+    """Return `(eye, target)` that fits the bounding box of the scene, of `focus`, or `box` = (lo, hi) tightly in frame."""
+    if box is not None:
+        lo, hi = (np.asarray(b, dtype=np.float64) for b in box)
+    elif focus:
         parts, groups = scene.match_names(focus.split(".", 1)[0])
         boxes = [scene.parts[n].world_bounds() for n in parts]
         if not boxes and groups:
@@ -508,24 +648,39 @@ def frame_subject(
     return centre + target + d * dist, centre + target
 
 
-def clear_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, aspect: float = 1.6, margin: float = 1.12, from_front: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def clear_view(*args: Any, **kwargs: Any) -> tuple[np.ndarray, np.ndarray]:
+    """`best_view` without the score."""
+    return best_view(*args, **kwargs)[0]
+
+
+def best_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, aspect: float = 1.6, margin: float = 1.12, from_front: bool = False, box: Any = None) -> tuple[tuple[np.ndarray, np.ndarray], float]:
     """Like `frame_subject`, but picks the first camera side from which `focus` is not hidden by something else.
 
-    `from_front` keeps the camera on the open side of a room.
+    `from_front` keeps the camera on the open side of a room. `box` narrows the view to a piece of `focus`.
+    Also returns how much of it is in sight, from 0 to 1.
     """
     parts, _ = scene.match_names(focus.split(".", 1)[0])
-    first = frame_subject(scene, view, fov, aspect, focus, margin)
+    first = frame_subject(scene, view, fov, aspect, focus, margin, box)
     if not parts:
-        return first
+        return first, 1.0
     wanted = set(parts)
     points, corners = [], []
     for name in parts[:: max(len(parts) // 6, 1)][:6]:
-        v = scene.parts[name].world_mesh().vertices
+        m = scene.parts[name].world_mesh()
+        v = m.vertices
+        if box is not None:  # points on the surface, because a long board has no corner in its middle
+            tri = m.vertices[m.faces]
+            v = np.concatenate([tri[:, 0] * a + tri[:, 1] * b + tri[:, 2] * (1 - a - b) for a in (0.1, 0.3, 0.5, 0.7) for b in (0.1, 0.3) if a + b < 1])
+            v = v[np.all((v >= box[0]) & (v <= box[1]), axis=1)]
+            if not len(v):
+                continue
         points += [v[len(v) // 3], v[len(v) * 2 // 3]]
     for name, part in scene.parts.items():
         if name not in wanted and part.mesh.triangle_count:
             m = part.world_mesh()
             corners.append(m.vertices[m.faces])
+    if not points:
+        return first, 1.0
     others = np.concatenate(corners).astype(np.float32) if corners else np.zeros((0, 3, 3), dtype=np.float32)
     a, e1, e2 = others[:, 0], others[:, 1] - others[:, 0], others[:, 2] - others[:, 0]
 
@@ -546,13 +701,15 @@ def clear_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, 
     if not from_front:
         sides[3:3] = ["side", (-1.0, 0.25, 0.1), "rear"]
     for candidate in (view, *(s for s in sides if s != view)):
-        eye, target = frame_subject(scene, candidate, fov, aspect, focus, margin)
+        eye, target = frame_subject(scene, candidate, fov, aspect, focus, margin, box)
         seen = sum(not blocked(eye, p) for p in points) / len(points)
+        if not from_front and blocked(eye, eye + (eye - target) * 50.0):
+            seen *= 0.2  # the camera itself is shut in, so the picture would be dark
         if seen > score + 0.15:
             best, score = (eye, target), seen
         if seen > 0.8:
             break
-    return best
+    return best, max(score, 0.0)
 
 
 def render_photo(

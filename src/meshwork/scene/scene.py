@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -26,6 +27,8 @@ from ..core.mesh import MeshData, Socket, make_socket
 from ..core.topology import nearest
 from ..geometry.terrain import ScatterPoint, TerrainField
 from ..materials.pbr import Material, mat_solid, mat_terrain_biome, mat_water
+from .motion import EASES, Move, Mover, Skin, Track, bend, skin_weights
+from .shots import Shot, make_shot
 
 
 @dataclass
@@ -162,7 +165,9 @@ class Scene:
         self.terrain: TerrainField | None = None
         self.terrain_part_name: str | None = None
         self.metadata: dict[str, Any] = {}
-        self.moving: dict[str, tuple[tuple[str, ...], str | tuple[float, float, float]]] = {}
+        self.moving: dict[str, Mover] = {}
+        self.skins: dict[str, Skin] = {}
+        self.shots: list[Shot] = []
 
     def _resolve_part(self, part_or_name: Part | str) -> Part:
         if isinstance(part_or_name, Part):
@@ -212,6 +217,7 @@ class Scene:
         removed = False
         if name in self.parts:
             del self.parts[name]
+            self.skins.pop(name, None)
             removed = True
         if name in self.instances:
             del self.instances[name]
@@ -560,7 +566,7 @@ class Scene:
             self.terrain.heights = self.terrain.heights + dy  # seat_on and elevation_at read these
             if self.terrain.water_level is not None:
                 self.terrain.water_level += dy
-        self.moving = {k: (pats, at if isinstance(at, str) else (at[0], at[1] + dy, at[2])) for k, (pats, at) in self.moving.items()}
+        self.moving = {k: m if isinstance(m.pivot, str) else replace(m, pivot=(m.pivot[0], m.pivot[1] + dy, m.pivot[2])) for k, m in self.moving.items()}
         return self
 
     def allow_overlap(self, part_a: Part | str, part_b: Part | str) -> None:
@@ -569,15 +575,291 @@ class Scene:
         a.allow_overlap_with.add(b.name)
         b.allow_overlap_with.add(a.name)
 
-    def movable(self, name: str, patterns: Sequence[str] | str, pivot: str | Vec3Like) -> None:
+    def movable(self, name: str, patterns: Sequence[str] | str, pivot: str | Vec3Like, parent: str | None = None) -> None:
         """Keep parts together as their own node in the shipped GLB, so a game can turn or slide them.
 
         `pivot` is the part they turn about (its centre is used) or a world position.
+        `parent` is another moving group that carries this one, like the upper arm that carries a forearm.
         """
+        if parent is not None and (parent not in self.moving or name in self.carriers(parent)):
+            raise KeyError(f"movable('{name}'): parent '{parent}' must be a moving group defined earlier. Groups: {list(self.moving)}")
         pats = (patterns,) if isinstance(patterns, str) else tuple(patterns)
         if missing := [p for p in pats if not any(self.match_names(p))]:
             raise KeyError(f"movable('{name}'): nothing is named {missing}. Add the parts first.")
-        self.moving[str(name)] = (pats, self._resolve_part(pivot).name if isinstance(pivot, str) else tuple(map(float, as_vec3(pivot))))
+        self.moving[str(name)] = Mover(pats, self._resolve_part(pivot).name if isinstance(pivot, str) else tuple(map(float, as_vec3(pivot))), parent)
+
+    def _check_group(self, group: str, clip: str, caller: str) -> None:
+        if group not in self.moving:
+            raise KeyError(f"{caller}('{group}'): no such moving group. Call scene.movable('{group}', ...) first. Groups: {list(self.moving)}")
+        if self.moving[group].patterns and group not in self.mover_of().values() and not any(m.parent == group for m in self.moving.values()):
+            raise ValueError(f"{caller}('{group}'): all its parts already belong to another moving group.")
+        if not str(clip).strip():
+            raise ValueError(f"{caller}('{group}'): give the clip a name, like 'open'")
+
+    @staticmethod
+    def _pose_values(where: str, turn: Any, slide: Any, scale: Any) -> tuple[Any, float, Any, Any]:
+        """Checked axis, degrees, offset, and size."""
+        axis, degrees = np.array([0.0, 1.0, 0.0]), 0.0
+        if turn is not None:
+            named = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+            try:
+                way, degrees = turn
+                axis, degrees = as_vec3(named[way] if isinstance(way, str) else way), float(degrees)
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f"{where}: turn is (axis, degrees), like ('y', 90) or ((0, 1, 1), 90), not {turn!r}") from None
+        shift = np.zeros(3) if slide is None else as_vec3(slide)
+        size = np.ones(3) if scale is None else np.full(3, float(scale)) if np.isscalar(scale) else as_vec3(scale)
+        if not np.isfinite([*axis, degrees, *shift, *size]).all():
+            raise ValueError(f"{where}: numbers must be finite")
+        if (size < 0.0).any():
+            raise ValueError(f"{where}: scale must be 0 or more")
+        if np.linalg.norm(axis) < 1e-9:
+            degrees = 0.0
+        return tuple(map(float, normalize(axis))), degrees, tuple(map(float, shift)), tuple(map(float, size))
+
+    def animate(
+        self,
+        group: str,
+        clip: str,
+        turn: tuple[str | Vec3Like, float] | None = None,
+        slide: Vec3Like | None = None,
+        scale: float | Vec3Like | None = None,
+        seconds: float = 1.0,
+        start: float = 0.0,
+        back: bool = False,
+        arrive: bool = False,
+        ease: str | None = None,
+    ) -> None:
+        """Move a group from `movable()` in a named clip, which goes into the GLB.
+
+        `turn=("x", 90)` turns it by degrees about an axis through its pivot, `slide=(0, 0, 0.3)` moves it in metres,
+        `scale=1.2` or `scale=(1.1, 0.8, 1.1)` changes its size about the pivot.
+        `back` returns it to rest within the same time. `arrive` plays it the other way round: the group begins out there
+        and comes home, for parts that fly in and assemble. `start` delays the move. Calls with one clip name play together.
+        `ease` is soft, even, in, out, spring, or bounce. The default is soft, but even for full turns, so they can repeat.
+        """
+        self._check_group(group, clip, "animate")
+        if turn is None and slide is None and scale is None:
+            raise ValueError(f"animate('{group}'): say how it moves, turn=('y', 90) or slide=(0, 0, 0.3)")
+        way, degrees, shift, size = self._pose_values(f"animate('{group}')", turn, slide, scale)
+        if not (np.isfinite([seconds, start]).all() and seconds >= 0.01 and start >= 0.0):
+            raise ValueError(f"animate('{group}'): numbers must be finite, seconds at least 0.01, start 0 or more")
+        if ease is not None and ease not in EASES:
+            raise ValueError(f"animate('{group}'): ease is one of {', '.join(EASES)}, not {ease!r}")
+        if back and arrive:
+            raise ValueError(f"animate('{group}'): use back or arrive, not both")
+        if not degrees and not any(shift) and size == (1.0, 1.0, 1.0):
+            raise ValueError(f"animate('{group}'): this moves nothing")
+        repeats = bool(degrees) and abs(degrees) % 360.0 < 1e-6 and not back and not arrive
+        self.moving[group].moves.append(Move(str(clip), way, degrees, shift, size, float(start), float(seconds), bool(back), bool(arrive), ease or ("even" if repeats else "soft")))
+
+    def keyframes(self, group: str, clip: str, keys: Sequence[tuple[float, dict[str, Any]]], ease: str = "soft") -> None:
+        """Move a group through any number of poses: `[(0, {}), (0.4, {"turn": ("y", 30)}), (1, {"slide": (0, 0.1, 0)})]`.
+
+        Every pose is measured from rest and may hold `turn`, `slide`, and `scale`, as in `animate`. What a pose leaves out is at rest.
+        `ease` shapes the way from each key to the next.
+        """
+        self._check_group(group, clip, "keyframes")
+        if ease not in EASES:
+            raise ValueError(f"keyframes('{group}'): ease is one of {', '.join(EASES)}, not {ease!r}")
+        times = [float(k[0]) for k in keys]
+        if len(times) < 2 or min(times) < 0.0 or any(b - a < 1e-3 for a, b in zip(times, times[1:])) or not np.isfinite(times).all():
+            raise ValueError(f"keyframes('{group}'): give at least two keys (time, pose) with rising times from 0 on")
+        turns, slides, scales = [], [], []
+        for t, pose in keys:
+            if unknown := set(pose) - {"turn", "slide", "scale"}:
+                raise ValueError(f"keyframes('{group}'): a pose holds turn, slide, or scale, not {sorted(unknown)}")
+            axis, degrees, shift, size = self._pose_values(f"keyframes('{group}') at {t}s", pose.get("turn"), pose.get("slide"), pose.get("scale"))
+            turns.append((axis, degrees))
+            slides.append(shift)
+            scales.append(size)
+        self.moving[group].moves.append(Track(str(clip), tuple(times), tuple(turns), tuple(slides), tuple(scales), ease))
+
+    def follow_path(self, group: str, clip: str, curve: Curve3D, seconds: float = 3.0, front: Vec3Like | None = (0, 0, 1), ease: str = "soft") -> None:
+        """Carry a group along a curve in world space, like a car on a road or a bird in the air. Its pivot runs on the curve.
+
+        `front` is the side that looks ahead at rest; it turns left and right with the curve. `front=None` keeps the group upright as it is.
+        """
+        self._check_group(group, clip, "follow_path")
+        if ease not in EASES or not float(seconds) >= 0.01:
+            raise ValueError(f"follow_path('{group}'): seconds at least 0.01, and ease one of {', '.join(EASES)}")
+        points = np.asarray(curve.points, dtype=np.float64)
+        run = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))])
+        if run[-1] < 1e-9:
+            raise ValueError(f"follow_path('{group}'): the curve has no length")
+        count = min(max(int(float(seconds) * 20), 24), 240)
+        share = np.array([EASES[ease](u) for u in np.linspace(0.0, 1.0, count + 1)]) * run[-1]
+        places = np.column_stack([np.interp(share, run, points[:, k]) for k in range(3)]) - self.pivot_point(self.moving[group].pivot)
+        yaw = np.zeros(count + 1)
+        if front is not None:
+            step = 0.02 * run[-1]  # looks at the road just ahead and behind, so corners between points turn smoothly
+            ahead, behind = (np.column_stack([np.interp(np.clip(share + d, 0.0, run[-1]), run, points[:, k]) for k in (0, 2)]) for d in (step, -step))
+            way, face = ahead - behind, as_vec3(front)
+            yaw = np.degrees(np.unwrap(np.arctan2(way[:, 0], way[:, 1])) - np.arctan2(face[0], face[2]))
+            yaw -= 360.0 * np.round(yaw[0] / 360.0)
+        times = np.linspace(0.0, float(seconds), count + 1)
+        up = (0.0, 1.0, 0.0)
+        self.moving[group].moves.append(
+            Track(str(clip), tuple(times.tolist()), tuple((up, float(a)) for a in yaw), tuple(map(tuple, places.tolist())), ((1.0, 1.0, 1.0),) * (count + 1), "even")
+        )
+
+    def assemble(self, clip: str = "assemble", patterns: Sequence[str] | str = "*", spread: float = 0.8, seconds: float = 2.5, arrive: bool = True, ease: str = "soft") -> None:
+        """One line for an exploded view: parts fly in from around the middle, one after another, and form the model.
+
+        `spread` is how far they go, as a share of the model size. `arrive=False` takes the model apart instead. Moving groups travel as one piece.
+        """
+        parts, groups = self.match_names(patterns)
+        lo, hi = self.bounds()
+        middle, span = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
+        owner = self.mover_of()
+        things: dict[str, np.ndarray] = {}
+        for name in parts + groups:
+            if name in self.skins or (name in self.parts and self.parts[name].tags & {"terrain", "water", "ground"}):
+                continue
+            if name in owner:
+                label = self.carriers(owner[name])[-1]
+            else:
+                label = name
+                self.movable(name, name, pivot=name if name in self.parts else tuple(np.mean([m[:3, 3] for m in self.instances[name].transforms], axis=0)))
+            things.setdefault(label, self.pivot_point(self.moving[label].pivot))
+        order = sorted(things, key=lambda n: things[n][1])  # from the ground up
+        travel = 0.45 * float(seconds) if len(order) > 1 else float(seconds)
+        for i, label in enumerate(order):
+            way = things[label] - middle
+            way[1] = max(way[1], 0.0) + 0.15 * span  # nothing goes through the floor
+            shift = normalize(way) * spread * span * 0.5 + way * spread
+            begin = (float(seconds) - travel) * i / max(len(order) - 1, 1)
+            self.animate(label, clip, slide=tuple(shift), seconds=travel, start=begin, arrive=arrive, ease=ease)
+
+    def bones(self, name: str, points: Sequence[Vec3Like], parent: str | None = None) -> list[str]:
+        """A chain of joints through `points`, for things that bend: a tail, an arm, a stalk. Returns their names, `name_0`, `name_1`, ...
+
+        There is one joint for every point but the last, which is only the tip. Each carries the next. Then call `skin()` for the part and
+        `animate()` for the joints. `parent` is the moving group or joint that carries the chain.
+        """
+        if len(points) < 2:
+            raise ValueError(f"bones('{name}'): give at least two points")
+        if parent is not None and parent not in self.moving:
+            raise KeyError(f"bones('{name}'): parent '{parent}' is not a moving group. Groups: {list(self.moving)}")
+        made = []
+        for i, point in enumerate(points[:-1]):
+            label = f"{name}_{i}"
+            if label in self.moving:
+                raise ValueError(f"bones('{name}'): '{label}' is already a moving group")
+            self.moving[label] = Mover((), tuple(map(float, as_vec3(point))), made[-1] if made else parent)
+            made.append(label)
+        return made
+
+    def skin(self, part: str, joints: Sequence[str] | str, soft: float = 1.0) -> None:
+        """Let a part bend smoothly with joints from `bones()` or groups from `movable()`. Patterns work: `s.skin("tail", "tail_*")`.
+
+        The part needs enough rings or subdivisions to bend. `soft` widens or narrows the bend at each joint.
+        """
+        import fnmatch
+
+        self._resolve_part(part)
+        pats = [joints] if isinstance(joints, str) else list(joints)
+        found = [n for n in self.moving if any(fnmatch.fnmatch(n, p) for p in pats)]
+        if not found:
+            raise KeyError(f"skin('{part}'): no joints match {pats}. Joints: {list(self.moving)}")
+        if not 0.01 <= float(soft) <= 20.0:
+            raise ValueError(f"skin('{part}'): soft must be between 0.01 and 20, got {soft}")
+        self.skins[part] = Skin(tuple(found), float(soft))
+
+    def joint_weights(self, part: str, points: np.ndarray) -> np.ndarray:
+        """Pull of every joint of a skinned part on world positions."""
+        skin = self.skins[part]
+        parents = {}
+        for n in skin.joints:  # a joint in between that does not pull on this part is skipped
+            parents[n] = next((c for c in self.carriers(n)[1:] if c in skin.joints), None)
+        return skin_weights(points, {n: self.pivot_point(self.moving[n].pivot) for n in skin.joints}, parents, skin.soft)
+
+    def bent_mesh(self, part: str, pose: dict[str, np.ndarray]) -> MeshData:
+        """World mesh of a skinned part in a pose from `pose_matrices`."""
+        mesh = self.parts[part].world_mesh()
+        mesh.vertices = bend(mesh.vertices, self.joint_weights(part, mesh.vertices), np.stack([pose[n] for n in self.skins[part].joints]))
+        return mesh
+
+    def clips(self) -> dict[str, float]:
+        """Animation clips and their length in seconds."""
+        out: dict[str, float] = {}
+        for mover in self.moving.values():
+            for move in mover.moves:
+                out[move.clip] = max(out.get(move.clip, 0.0), move.end)
+        return out
+
+    def carriers(self, group: str) -> list[str]:
+        """A moving group followed by everything that carries it."""
+        chain: list[str] = []
+        at: str | None = group
+        while at is not None:
+            chain.append(at)
+            at = self.moving[at].parent
+        return chain
+
+    def mover_of(self) -> dict[str, str]:
+        """The moving group of every part and instance group that has one. A carried group wins over its carrier."""
+        owner: dict[str, str] = {}
+        for label in sorted(self.moving, key=lambda n: -len(self.carriers(n))):
+            for names in self.match_names(self.moving[label].patterns):
+                for hit in names:
+                    if hit not in self.skins:  # these follow several joints at once
+                        owner.setdefault(hit, label)
+        return owner
+
+    def pose_matrices(self, times: dict[str, float]) -> dict[str, np.ndarray]:
+        """World matrix of every moving group while each clip stands at its time. All are the identity at rest."""
+        own = {}
+        for n, mover in self.moving.items():
+            own[n], at = np.eye(4), self.pivot_point(mover.pivot)
+            for clip in {m.clip: None for m in mover.moves}:
+                if clip in times:
+                    own[n] = mover.matrix(clip, times[clip], at) @ own[n]
+        out = {}
+        for name in self.moving:
+            out[name] = np.eye(4)
+            for step in self.carriers(name):
+                out[name] = own[step] @ out[name]
+        return out
+
+    def widest(self, clip: str) -> float:
+        """The time at which a clip is furthest from rest."""
+        times = np.linspace(0.0, self.clips()[clip], 49)
+        moves = [m for mover in self.moving.values() for m in mover.moves if m.clip == clip]
+        # A full turn looks like rest, so a turn counts by how far it is from where it began.
+        span = max(float(np.linalg.norm(np.subtract(*self.bounds()))), 1e-9)
+
+        def away_at(m: Move | Track, t: float) -> float:
+            if isinstance(m, Track):
+                turn, slide, scale = m.at(t)
+                return float(np.linalg.norm(slide) / span + np.linalg.norm(turn[:3]) + np.abs(scale - 1.0).max())
+            return m.amount(t) * (any(m.slide) or m.scale != (1.0, 1.0, 1.0)) + abs(np.sin(np.radians(m.degrees * m.amount(t)) / 2))
+
+        away = [sum(away_at(m, t) for m in moves) for t in times]
+        return float(times[int(np.argmax(np.round(away, 9)))])
+
+    def posed(self, clip: str, t: float | None = None) -> Scene:
+        """A copy of the scene as it stands at time `t` of a clip, by default where the clip is furthest from rest."""
+        if clip not in self.clips():
+            raise KeyError(f"No animation clip '{clip}'. Clips: {list(self.clips())}")
+        return self.placed(self.moved_by(self.pose_matrices({clip: self.widest(clip) if t is None else float(t)})))
+
+    def moved_by(self, pose: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """What a pose does to each part and instance group: one world matrix, or one per joint for a skinned part."""
+        out = {name: pose[label] for name, label in self.mover_of().items()}
+        return out | {name: np.stack([pose[n] for n in skin.joints]) for name, skin in self.skins.items()}
+
+    def placed(self, moved: dict[str, np.ndarray]) -> Scene:
+        """A still copy with the matrices from `moved_by` applied."""
+        out = copy(self)
+        out.metadata, out.moving, out.skins, out.shots = dict(self.metadata), {}, {}, []
+        bent = {n: m for n, m in moved.items() if n in self.skins}
+        moved = {n: m for n, m in moved.items() if n not in bent}
+        out.parts = {n: replace(p, transform=moved[n] @ p.transform) if n in moved else p for n, p in self.parts.items()}
+        out.instances = {n: replace(g, transforms=[moved[n] @ m for m in g.transforms]) if n in moved else g for n, g in self.instances.items()}
+        for n, matrices in bent.items():
+            out.parts[n] = replace(self.parts[n], mesh=self.bent_mesh(n, dict(zip(self.skins[n].joints, matrices))), transform=mat4_identity())
+        return out
 
     def pivot_point(self, pivot: str | Vec3Like) -> np.ndarray:
         return self._resolve_part(pivot).center if isinstance(pivot, str) else as_vec3(pivot)
@@ -915,6 +1197,23 @@ class Scene:
         from ..render.pathtracer import render_photo
 
         return render_photo(self, path, **kwargs)
+
+    def shot(self, seconds: float = 3.0, **how: Any) -> None:
+        """Add a shot to the film of this scene. Shots play in the order they are added.
+
+        Where the camera stands: `view="hero"` (or low, front, side, rear, top, a direction), `focus="part_*"`, `zoom`, `fov`; or `eye` and `target`.
+        How it moves: `move="still|orbit|push_in|pull_out|rise|drift"` with `amount`, or `path=[(eye, target), ...]`.
+        What happens: `play="open"`, or `play={"open": 0.5}` to begin after half a second (negative: already under way).
+        Clips named `...-loop` repeat. `follow=True` keeps up with a `focus` that moves.
+        Look: `lighting`, `fstop`, `exposure`, `hide`, `caption`, `caption_at="bottom|middle|top"`, `fade_in`, `fade_out`.
+        """
+        self.shots.append(make_shot(self, seconds, **how))
+
+    def film(self, path: str | Path, **kwargs: Any) -> Path:
+        """Render the shots to a video: `scene.film("short.mp4", size="9:16", quality="good", audio="music.mp3")`."""
+        from ..render.film import render_film
+
+        return render_film(self, path, **kwargs)
 
     def render_camera(self, path: str | Path, eye: Vec3Like, target: Vec3Like, **kwargs: Any) -> Path:
         from ..render.sheets import render_camera_shot

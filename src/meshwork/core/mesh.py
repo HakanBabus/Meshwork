@@ -589,6 +589,14 @@ class MeshData:
             # Standard OpenGL/glTF bottom-left convention: -Z (North/Top) -> v=1, +Z (South/Bottom) -> v=0
             u = np.where(cross[corner_face_idx][:, 1] < 0.0, 1.0 - u, u)  # undersides read left to right too
             v = 1.0 - (corner_pos[:, 2] - bmin[2]) / span[2]
+            # Fold the picture over the edge onto the sides, so they do not show one stretched row of pixels
+            n = cross[corner_face_idx]
+            n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+            side, down = np.abs(n[:, 1]) < 0.35, bmax[1] - corner_pos[:, 1]
+            x_side = side & (np.abs(n[:, 0]) > np.abs(n[:, 2]))
+            z_side = side & ~x_side
+            u = np.where(x_side, u - np.sign(n[:, 0]) * down / span[0], u)
+            v = np.where(z_side, v + np.sign(n[:, 2]) * down / span[2], v)
             corner_uvs = (np.column_stack([u, v]) * scale).astype(np.float32)
         elif mode == "cylindrical":
             c = self.center_point

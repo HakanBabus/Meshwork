@@ -10,6 +10,7 @@ import json
 import math
 import tempfile
 import time
+import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -212,27 +213,34 @@ class SessionManager:
         slice_axis: str = "x",
         slice_pos: float | None = None,
         out_path: str = "",
+        pose: str = "",
         session: str = "default",
     ) -> str:
         st = self.get(session)
         t0 = time.perf_counter()
+        scene = st.scene
+        if pose:
+            clip, _, at = pose.rpartition("@") if "@" in pose else (pose, "", "")
+            scene = scene.posed(clip, float(at) if at else None)
         target_p = Path(out_path) if out_path else (st.render_dir / f"{st.scene.name}_r{st.revision}_{mode}.png")
-        if mode == "photo":
-            saved = st.scene.photo(
+        if mode == "film":
+            saved = st.scene.film(Path(out_path) if out_path else target_p.with_suffix(".png"), size=layout if ":" in layout else "16:9", quality="draft", lighting=lighting)
+        elif mode == "photo":
+            saved = scene.photo(
                 target_p, eye=eye, target=target, fov=fov, focus=focus or None, zoom=zoom, lighting=lighting, hide=hide, solo=solo
             )
         elif mode == "camera":
             if not eye or not target:
                 raise ValueError("mode='camera' requires `eye` and `target` 3D coordinates.")
-            saved = st.scene.render_camera(
+            saved = scene.render_camera(
                 target_p, eye=eye, target=target, fov=fov, lighting=lighting, hide=hide, solo=solo, label=focus or "CAMERA POV"
             )
         elif mode == "tour":
             if not shots:
                 raise ValueError("mode='tour' requires `shots` list of {label, eye, target, ...} dicts.")
-            saved = st.scene.render_tour(target_p, shots=shots, lighting=lighting)
+            saved = scene.render_tour(target_p, shots=shots, lighting=lighting)
         else:
-            saved = st.scene.render(
+            saved = scene.render(
                 target_p,
                 mode=mode,
                 layout=layout,
@@ -345,10 +353,12 @@ async def _run(job: Callable[..., str], *args: Any, **kwargs: Any) -> str:
     def work() -> str:
         said = io.StringIO()
         try:
-            with contextlib.redirect_stdout(said):
+            with contextlib.redirect_stdout(said), warnings.catch_warnings(record=True) as heard:
+                warnings.simplefilter("always", UserWarning)
                 out = job(*args, **kwargs)
         except (Exception, SystemExit) as exc:
             raise ToolError("\n".join(explain(exc))) from exc
+        out += "".join(f"\nNOTE: line {w.lineno}: {w.message}" for w in heard[:4] if issubclass(w.category, UserWarning))
         text = said.getvalue().strip()
         return f"{out}\nPRINTED: {text[:600]}{'...' if len(text) > 600 else ''}" if text else out
 
@@ -390,9 +400,10 @@ async def scene_render(
     slice_axis: str = "x",
     slice_pos: float | None = None,
     out_path: str = "",
+    pose: str = "",
     session: str = "default",
 ) -> str:
-    """Render HD GPU visual checks: pbr | part_id | wireframe | xray | closeup | isolate | catalog | slice | minimap | hero | camera | tour | photo (path traced, final quality). Lighting: studio, studio_dark, studio_white, daylight, overcast, golden_hour, evening, night_stadium."""
+    """Render HD GPU visual checks: pbr | part_id | wireframe | xray | closeup | isolate | catalog | slice | minimap | hero | camera | tour | photo (path traced, final quality) | film (the shots of the scene: a storyboard by default, a draft video when out_path ends in .mp4, layout "9:16" for a tall one). `pose="open"` or "open@0.4" shows an animation clip. Lighting: studio, studio_dark, studio_white, daylight, overcast, golden_hour, evening, night_stadium."""
     return await _run(
         _MANAGER.render,
         mode=mode,
@@ -410,6 +421,7 @@ async def scene_render(
         slice_axis=slice_axis,
         slice_pos=slice_pos,
         out_path=out_path,
+        pose=pose,
         session=session,
     )
 
@@ -433,7 +445,7 @@ async def scene_export(out_path: str, write_viewer: bool = False, session: str =
 
 @mcp.tool()
 async def scene_docs(topic: str = "overview") -> str:
-    """On-demand API & high-craft reference: overview | craft | primitives | curves | modifiers | materials | kits | sockets | terrain | control | examples."""
+    """On-demand API & high-craft reference: overview | craft | primitives | curves | modifiers | materials | kits | sockets | animation | terrain | control | examples."""
     return await _run(get_docs, topic)
 
 

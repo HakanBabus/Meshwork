@@ -16,4 +16,9 @@ jobs:
       - name: Software OpenGL
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libgl1-mesa-dri libgles2
       - run: uv sync --python 3.12 --extra dev
+      - name: Khronos glTF validator
+        run: |
+          npm install --no-save --ignore-scripts --prefix "$RUNNER_TEMP/gltf" gltf-validator@2.0.0-dev.3.10
+          echo "NODE_PATH=$RUNNER_TEMP/gltf/node_modules" >> "$GITHUB_ENV"
+          echo "MESHWORK_REQUIRE_GLTF_VALIDATOR=1" >> "$GITHUB_ENV"
       - run: uv run pytest

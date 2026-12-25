@@ -1,0 +1,16 @@
+{
+  "name": "meshwork",
+  "displayName": "Meshwork 3D",
+  "description": "Build finished, textured, watertight 3D models as Python scripts, with checks that stop unfinished work. Animates them, and exports GLB, path-traced pictures, and video.",
+  "author": { "name": "HakanBabus", "url": "https://github.com/HakanBabus" },
+  "homepage": "https://github.com/HakanBabus/Meshwork",
+  "repository": "https://github.com/HakanBabus/Meshwork",
+  "license": "MIT",
+  "keywords": ["3d", "animation", "gamedev", "glb", "gltf", "modeling", "procedural"],
+  "mcpServers": {
+    "meshwork": {
+      "command": "uvx",
+      "args": ["-q", "--from", "${CLAUDE_PLUGIN_ROOT}", "--with", "mcp", "meshwork-mcp"]
+    }
+  }
+}

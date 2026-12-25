@@ -8,9 +8,9 @@ import sys
 import numpy as np
 import pytest
 
-from meshwork import Curve3D, Profile2D, Scene, box, curtain, cushion, drape, load_scene_script, mat_fabric, mat_paint, mat_planks, pillow, sweep
+from meshwork import Curve3D, Profile2D, Scene, TextureCanvas, box, curtain, cushion, cylinder, drape, load_scene_script, mat_fabric, mat_metal, mat_paint, mat_planks, mat_worn, pillow, sweep, tube
 from meshwork.forge import BRIEF_TEMPLATE, _groups, _plan_shots
-from meshwork.materials.procedural import synthesize_pbr_maps
+from meshwork.materials.procedural import height_to_normal, synthesize_pbr_maps
 from meshwork.render.pathtracer import clear_view
 
 GREY = mat_paint("grey", (0.5, 0.5, 0.5))
@@ -110,3 +110,95 @@ def test_reports_stay_short_in_big_scenes():
     assert len(s.summary().splitlines()) == 22 and "cube_59" in s.summary()
     text = s.audit().to_compact_text()
     assert len(text.splitlines()) == 14 and "more. Fix these first." in text
+
+
+def _table():
+    s = Scene("table")
+    s.add("top_board", box(1.8, 0.04, 0.6, bevel=0.004), mat_worn("varnished_wood", (0.45, 0.27, 0.13), grain="x"), pos=(0, 0.74, 0))
+    for i, (x, z) in enumerate(((-0.8, -0.2), (0.8, -0.2), (-0.8, 0.2), (0.8, 0.2))):
+        s.add(f"leg_{i}", box(0.05, 0.72, 0.05, bevel=0.004), mat_worn(seed=i), pos=(x, 0.36, z))
+        s.add(f"screw_{i}", cylinder(0.008, 0.004), mat_metal("steel"), pos=(x, 0.5, z + 0.026))
+    return s
+
+
+def test_close_ups_come_close_when_parts_are_spread_out():
+    from meshwork.forge import _camera, _plan_shots, _spot
+
+    s = _table()
+    brief = {**BRIEF_TEMPLATE, "parts": {"silhouette": ["top"], "structure": ["leg"], "detail": ["screw"]}}
+    plan = _plan_shots(s, brief, [])
+    assert {p[1] for p in plan[2:]} == {"top*", "leg*", "screw*"}
+    far = _camera(s, brief, "HERO", None, 1.45)
+    for _, focus in plan[2:]:
+        near = _camera(s, brief, "CLOSE", focus, 1.45)
+        assert np.linalg.norm(near["eye"] - near["target"]) < (0.9 if focus == "top*" else 0.62) * np.linalg.norm(far["eye"] - far["target"])
+    assert _spot(s, "screw*")[0] in ("screw_2", "screw_3")
+
+
+def test_brief_accepts_the_first_word_of_a_part_name():
+    from meshwork.forge import _check_spec
+
+    s = _table()
+    lo, hi = s.bounds()
+    size = {k: float(x) for k, x in zip("whd", hi - lo)} | {"tol": 0.03}
+    brief = {**BRIEF_TEMPLATE, "size_m": size, "parts": {"silhouette": ["top"], "structure": ["leg"], "detail": ["screw"]}}
+    assert _check_spec(s, brief) == []
+    (bad,) = _check_spec(s, {**brief, "parts": {"detail": ["drawer"]}})
+    assert "drawer" in bad and "leg, screw, top" in bad
+
+
+def test_coarse_canvas_is_reported():
+    from meshwork.scene.critique import critique_scene
+
+    def notes(w, h):
+        c = TextureCanvas(w, h, bg=(0.4, 0.3, 0.2))
+        c.line(0, 0, 1, 1, (0.9, 0.9, 0.9))
+        s = Scene("p")
+        s.add("panel", box(1.6, 0.3, 0.02, bevel=0.002), c.to_material("m"))
+        return [n for n in critique_scene(s).notes if n.rule == "TEXTURE_SCALE"]
+
+    assert "blocks" in notes(1024, 256)[0].message
+    assert not notes(1024, 1024)
+
+
+@pytest.mark.parametrize("kind", ["painted_steel", "painted_wood", "varnished_wood"])
+def test_more_wear_shows_more_of_what_is_below(kind):
+    fresh, old = (mat_worn(kind, (0.2, 0.4, 0.3), wear=w).get_texture_arrays()[0].astype(float) for w in (0.05, 0.9))
+    assert old.shape == (1024, 1024, 3) and old.std() > fresh.std()
+    seam = np.abs(old[0] - old[-1]).mean()  # it has to tile
+    assert seam < 3.0 * np.abs(np.diff(old, axis=0)).mean() + 1.0
+    with pytest.raises(ValueError):
+        mat_worn(kind, wear=1.4)
+
+
+def test_planar_picture_folds_over_the_sides():
+    pos, _, normals, uvs, *_ = box(2, 0.5, 1).with_uv("planar_y").prepare_for_render()
+    front = normals[:, 2] > 0.9
+    assert np.allclose(uvs[front, 1], 0.25 - pos[front, 1])
+    assert np.ptp(uvs[normals[:, 0] > 0.9, 0]) == pytest.approx(0.25)
+
+
+def test_bump_points_up_on_its_upper_side():
+    """glTF normal maps: green is up in the picture, red is right."""
+    y, x = np.mgrid[0:64, 0:64] / 64.0 - 0.5
+    dome = height_to_normal(np.clip(1.0 - 8.0 * (x**2 + y**2), 0, None) * 5.0, strength=1.0)
+    assert dome[20, 32, 1] > 140 and dome[44, 32, 1] < 115
+    assert dome[32, 44, 0] > 140 and dome[32, 20, 0] < 115
+
+
+def test_part_inside_a_box_is_shown_through_its_clip(tmp_path, monkeypatch):
+    from meshwork import forge
+    from meshwork.render import sheets
+
+    s = Scene("chest")
+    s.add("wall", tube(0.2, 0.19, 0.2), GREY, pos=(0, 0.1, 0))
+    s.add("floor", cylinder(0.195, 0.01), GREY, pos=(0, 0.005, 0))
+    s.add("lid", cylinder(0.2, 0.01), GREY, pos=(0, 0.206, 0))
+    s.add("gem", box(0.06, 0.06, 0.06, bevel=0.004), GREY, pos=(0, 0.04, 0))
+    s.movable("lid", "lid", pivot=(0, 0.2, -0.2))
+    s.animate("lid", "open", turn=("x", -110))
+    seen = []
+    monkeypatch.setattr(sheets, "_draw_panel_label", lambda im, label, font: seen.append(label))
+    brief = {**BRIEF_TEMPLATE, "_shots": [("HERO", None), ("CLOSE: gem", "gem")]}
+    forge._evidence(s, brief, tmp_path, tmp_path / "e.png")
+    assert "CLOSE: gem (open)" in seen

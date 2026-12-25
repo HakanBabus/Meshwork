@@ -483,7 +483,10 @@ vec3 radiance(vec3 o, vec3 d, out vec3 aov_albedo, out vec3 aov_normal) {
             if (sharp && fade > 0.0) {
                 L += T * fade * backdrop(vec3(d.x, u_backdrop == 0 ? 0.01 : max(-d.y, 0.0), d.z));
                 T *= 1.0 - fade;
-                if (fade > 0.995) break;
+                if (fade > 0.995) { // the denoiser needs a colour here too, the same one as for the sky
+                    aov_albedo = min(backdrop(d), vec3(1.0));
+                    break;
+                }
             }
         } else {
             s = surface(h, o, d);

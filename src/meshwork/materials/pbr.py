@@ -139,17 +139,21 @@ def mat_wood(
     rings: float = 11.0,
     tiling: tuple[float, float] = (2.0, 2.0),
     seed: int = 11,
+    grain: str = "y",
 ) -> Material:
+    """Timber. The grain runs upright on standing faces and along Z on top; `grain="x"` turns it along X on both."""
+    if grain not in ("x", "y"):
+        raise ValueError(f"grain is 'x' or 'y', got '{grain}'.")
     light, dark, def_r = _preset(WOODS, species, "wood")
     r = def_r if roughness is None else float(roughness)
     return Material(
-        name=f"wood_{species}",
+        name=f"wood_{species}" + ("_x" if grain == "x" else ""),
         base_color=(1.0, 1.0, 1.0, 1.0),
         metallic=0.0,
         roughness=r,
         procedural="wood",
         texture_size=768,
-        proc_params={"light": light, "dark": dark, "rings": rings, "roughness": r, "seed": seed},
+        proc_params={"light": light, "dark": dark, "rings": rings, "roughness": r, "seed": seed, **({"grain": "x"} if grain == "x" else {})},
         uv_tiling=tiling,
     )
 
@@ -359,6 +363,34 @@ def mat_paint(
     mat.clearcoat = 1.0
     mat.clearcoat_roughness = min(float(roughness) * 0.2, 0.3)
     return mat
+
+
+def mat_worn(
+    kind: str = "painted_steel",
+    color: tuple[float, float, float] = (0.24, 0.37, 0.30),
+    wear: float = 0.4,
+    roughness: float = 0.5,
+    tiling: tuple[float, float] = (1.0, 1.0),
+    seed: int = 7,
+    grain: str = "y",
+) -> Material:
+    """An old, used finish: `painted_steel` (chips down to rust), `painted_wood`, or `varnished_wood`. `wear` runs from 0 to 1."""
+    if kind not in ("painted_steel", "painted_wood", "varnished_wood"):
+        raise ValueError(f"Unknown worn finish '{kind}'. Use painted_steel, painted_wood, or varnished_wood.")
+    _check_color(kind, color)
+    if grain not in ("x", "y"):
+        raise ValueError(f"grain is 'x' or 'y', got '{grain}'.")
+    if not 0.0 <= wear <= 1.0:
+        raise ValueError(f"wear runs from 0 (almost new) to 1 (ruined), got {wear}.")
+    return Material(
+        name=f"worn_{kind}_{'_'.join(str(round(c * 100)) for c in color)}_{round(wear * 100)}_{seed}{grain}",
+        base_color=(1.0, 1.0, 1.0, 1.0),
+        roughness=float(roughness),
+        procedural="worn",
+        texture_size=1024,
+        proc_params={"kind": kind, "color": [float(c) for c in color], "wear": float(wear), "roughness": float(roughness), "seed": seed, "grain": grain},
+        uv_tiling=tiling,
+    )
 
 
 def mat_rubber(color: tuple[float, float, float] = (0.10, 0.10, 0.11)) -> Material:

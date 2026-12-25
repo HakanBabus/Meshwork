@@ -123,7 +123,7 @@ def _check_types(b: dict[str, Any]) -> list[str]:
         elif ok:
             ok = isinstance(c.get("part"), str) and c.get("axis") in ("w", "h", "d")
         if not ok:
-            bad.append(f'checks[{i}]: {{"part": "leg", "axis": "w|h|d", "expect": 0.45, "tol": 0.02}} or {{"measure": ["a.top", "b.top"], "expect": 0.3}}')
+            bad.append(f'checks[{i}]: {{"part": "leg", "axis": "w|h|d", "expect": 0.45, "tol": 0.02}} or {{"measure": ["a.top", "b.top"], "axis": "h", "expect": 0.3}}')
     if not isinstance(b["closeup"] or [], (str, list)) or isinstance(b["closeup"], list) and not _names(b["closeup"]):
         bad.append("closeup: a part name or a list of them")
     if b["lighting"] not in ENVIRONMENT_NAMES:
@@ -174,16 +174,17 @@ def _check_spec(scene: Scene, b: dict[str, Any]) -> list[str]:
     for i, k in enumerate("whd"):
         want, got = float(b["size_m"][k]), float((hi - lo)[i])
         if abs(got - want) > tol * want:
-            bad.append(f"size {k}={got:.4g} m, brief says {want:.4g} m")
+            bad.append(f"size {k}={got:.4g} m, brief says {want:.4g} m within {tol:.0%}")
     budget = int(b.get("triangle_budget") or 0)
     if budget and scene.total_triangles() > budget:
         heavy = sorted(((p.mesh.triangle_count, n) for n, p in scene.parts.items()), reverse=True)[:3]
         worst = ", ".join(f"{n} {c:,}" for c, n in heavy)
         bad.append(f"{scene.total_triangles():,} triangles, budget is {budget:,}. Heaviest parts: {worst}")
     for layer, names in b["parts"].items():
-        missing = [n for n in names if not any(scene.match_names(n))]
+        missing = [n for n in names if not any(scene.match_names([n, f"{n}_*"]))]  # `leg` also means leg_l and leg_r
         if missing:
-            bad.append(f"{layer} parts missing: {', '.join(missing)}")
+            have = sorted({n.split("_")[0] for n in (*scene.parts, *scene.instances)})
+            bad.append(f"{layer} parts missing: {', '.join(missing)}. The model has: {', '.join(have[:30])}")
     if missing := [c for c in b["clips"] or [] if c not in scene.clips()]:
         bad.append(f"animation clips missing: {', '.join(missing)}. Use scene.movable() and scene.animate()")
     for c in b.get("checks", []):
@@ -194,7 +195,8 @@ def _check_spec(scene: Scene, b: dict[str, Any]) -> list[str]:
             label = f"{c['part']} {c['axis']}"
         try:
             if "measure" in c:
-                got = scene.measure(*c["measure"])["distance_m"]
+                m = scene.measure(*c["measure"])
+                got = abs(m["delta_xyz"]["whd".index(c["axis"])]) if c.get("axis") else m["distance_m"]
             else:
                 got = float(scene._resolve_part(c["part"]).size["whd".index(c["axis"])])
         except KeyError as exc:
@@ -220,8 +222,11 @@ def _part_hashes(scene: Scene) -> dict[str, str]:
     return out
 
 
-def _groups(scene: Scene) -> list[str]:
-    """Things worth a close look, biggest first: parts that share a name prefix (`sofa_*`), without floors and walls."""
+def _groups(scene: Scene, every: bool = False) -> list[str]:
+    """Things worth a close look, biggest first: parts that share a name prefix (`sofa_*`), without floors and walls.
+
+    `every` adds the rest at the end: parts spread over the whole model, such as legs and screws, and large tops.
+    """
     lo, hi = scene.bounds()
     whole = float(np.linalg.norm(hi - lo))
     boxes: dict[str, list[np.ndarray]] = {}
@@ -244,7 +249,42 @@ def _groups(scene: Scene) -> list[str]:
             same |= bool(shared > 0.5 * max(np.prod(box[1] - box[0]), np.prod(other[1] - other[0])))
         if not same:
             picked.append(item)
-    return [prefix for _, prefix, _ in picked]
+    names = [prefix for _, prefix, _ in picked]
+    if every:
+        sizes = {p: max(float(np.prod(np.sort(x[1] - x[0])[1:])) for x in b) for p, b in boxes.items()}
+        names += sorted((p for p in boxes if p not in {s[1] for s in sized}), key=lambda p: -sizes[p])
+    return names
+
+
+def _spot(scene: Scene, focus: str, turn: int = 0) -> tuple[str, Any, Any]:
+    """Where to point a close-up: `(focus, box, view)`. Parts spread over the model are shown by one of them, a large part by a piece.
+
+    `turn` picks the next best part, for when the first is out of sight.
+    """
+    from .render.pathtracer import VIEWS
+
+    lo, hi = scene.bounds()
+    whole = float(np.linalg.norm(hi - lo))
+    parts, _ = scene.match_names(focus.split(".", 1)[0])
+    if not parts:
+        return focus, None, "hero"
+    boxes = {n: np.array(scene.parts[n].world_bounds()) for n in parts}
+    union = np.array([np.min([b[0] for b in boxes.values()], axis=0), np.max([b[1] for b in boxes.values()], axis=0)])
+    if np.linalg.norm(union[1] - union[0]) < 0.5 * whole:
+        return focus, None, "hero"
+    prefixes = sorted({n.split("_")[0] for n in scene.parts})
+    view: Any = ("hero", "hero_left")[prefixes.index(parts[0].split("_")[0]) % 2]  # not every tile at the same corner
+    toward = np.asarray(VIEWS[view], dtype=np.float64)
+    ranked = sorted(boxes, key=lambda n: -float(boxes[n].mean(axis=0) @ toward))
+    name = ranked[min(turn, len(ranked) - 1)]
+    box = boxes[name]
+    half, reach = (box[1] - box[0]) / 2, 0.15 * whole
+    if half[1] < 0.2 * min(half[0], half[2]) and box[1][1] > hi[1] - 0.1 * (hi[1] - lo[1]):
+        view = (0.35, 1.0, 0.75)  # a table top is read from above
+        reach *= 1.4
+    centre = box.mean(axis=0) + np.sign(toward) * np.clip(half - reach, 0, None) * 0.7
+    half = np.clip(half, 0.05 * whole, reach)  # keep some surroundings around a screw
+    return name, (centre - half, centre + half), view
 
 
 def _pattern(scene: Scene, prefix: str) -> str:
@@ -258,7 +298,7 @@ def _plan_shots(scene: Scene, brief: dict[str, Any], seen: list[str]) -> list[tu
     asked = brief.get("closeup") or []
     asked = [asked] if isinstance(asked, str) else list(asked)
     asked = [a for a in asked if any(scene.match_names(a.split(".", 1)[0]))]
-    groups = _groups(scene)
+    groups = _groups(scene, every=kind == "object")
     fresh = [g for g in groups if g not in seen]
     room = 3 if brief.get("reference_image") else 4
     picks = asked[:2] if fresh else asked[:room]
@@ -273,7 +313,7 @@ def _plan_shots(scene: Scene, brief: dict[str, Any], seen: list[str]) -> list[tu
 
 
 def _camera(scene: Scene, brief: dict[str, Any], label: str, focus: str | None, aspect: float) -> dict[str, Any]:
-    from .render.pathtracer import clear_view, frame_subject
+    from .render.pathtracer import best_view, frame_subject
 
     own = brief.get("camera") or {}
     if label == "HERO" and own.get("eye"):
@@ -284,11 +324,22 @@ def _camera(scene: Scene, brief: dict[str, Any], label: str, focus: str | None, 
         size = hi - lo
         eye = np.array([lo[0] + 0.66 * size[0], lo[1] + min(1.55, 0.7 * size[1]), hi[2] + 0.10 * size[2]])
         return {"eye": eye, "target": np.array([lo[0] + 0.42 * size[0], lo[1] + 0.30 * size[1], lo[2] + 0.25 * size[2]]), "fov": 50.0}
+    score = 1.0
     if focus:
-        eye, target = clear_view(scene, focus, "hero", 30.0, aspect, margin=1.3, from_front=brief["kind"] == "interior")
+        score, tried = -1.0, set()
+        for turn in range(5):
+            name, box, view = _spot(scene, focus, turn) if brief["kind"] == "object" else (focus, None, "hero")
+            if name in tried:
+                break
+            tried.add(name)
+            view_of, sight = best_view(scene, name, view, 30.0, aspect, margin=1.3, from_front=brief["kind"] == "interior", box=box)
+            if sight > score:
+                (eye, target), score = view_of, sight
+            if score >= 0.5:
+                break
     else:
         eye, target = frame_subject(scene, {"HERO": "hero", "REAR": "rear", "LOW": "low"}[label], 30.0, aspect)
-    return {"eye": eye, "target": target, "fov": 30.0}
+    return {"eye": eye, "target": target, "fov": 30.0, **({"sight": score} if focus else {})}
 
 
 def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> str:
@@ -299,18 +350,33 @@ def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> st
 
     w, h = 640, 440
     plan = brief.get("_shots") or _plan_shots(scene, brief, [])
-    shots = [_camera(scene, brief, label, focus, w / h) for label, focus in plan]
     lighting = brief.get("lighting", "studio")
     clips = list(scene.clips())[:4]  # every movement at its widest point
     posed = [scene.posed(c) for c in clips]
     cameras = [_camera(p, {**brief, "camera": None}, "HERO", None, w / h) for p in posed]
+    names = [f"CLIP: {c}" for c in clips]
+    shots, labels = [], []
+    for label, focus in plan:
+        cam = _camera(scene, brief, label, focus, w / h)
+        if focus and cam.pop("sight", 1.0) < 0.3:  # inside something: look when a clip has it open
+            opened = [(_camera(p, brief, label, focus, w / h), p, c) for p, c in zip(posed, clips)]
+            opened = [(k.pop("sight", 1.0), i, k, p, c) for i, (k, p, c) in enumerate(opened)]
+            best = max(opened, default=None, key=lambda x: x[0])
+            if best and best[0] >= 0.3:
+                cameras.append(best[2])
+                posed.append(best[3])
+                names.append(f"{label} ({best[4]})")
+                continue
+            label += " (HIDDEN: check it with hide=)"
+        shots.append(cam)
+        labels.append(label)
     if supports_path_tracing():
         images, kind = get_tracer().render(scene, shots, (w, h), 24, lighting, bounces=6), "path traced"
         images += [get_tracer().render(p, [c], (w, h), 24, lighting, bounces=6)[0] for p, c in zip(posed, cameras)]
     else:
         images, kind = _get_renderer().render_views(scene, shots, w, h, lighting=lighting)[0], "raster"
         images += [_get_renderer().render_views(p, [c], w, h, lighting=lighting)[0][0] for p, c in zip(posed, cameras)]
-    labels = [p[0] for p in plan] + [f"CLIP: {c}" for c in clips]
+    labels += names
     ref = root / brief["reference_image"] if brief.get("reference_image") else None
     if ref is not None and ref.is_file():
         pic = Image.open(ref).convert("RGB")

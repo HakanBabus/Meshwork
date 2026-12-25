@@ -31,7 +31,8 @@ Then it writes `model.glb` with its animation clips, `model.html` with a button 
 - Judge the image, not the score. Gates cannot see a buried dial, mirrored text, or a wrong proportion. You can.
 - Metres, Y up, ground at Y = 0, front faces +Z.
 - Look at one image per round. It shows the whole model twice and four close-ups, and each round moves on to parts you have not seen. Do not render extra views unless a finding needs one.
-- In `brief.json`, `kind` is `object`, `interior` (a room, open at the front), or `environment`. Name parts by thing (`sofa_seat`, `sofa_arm_l`), because close-ups frame everything that shares the first word.
+- In `brief.json`, `kind` is `object`, `interior` (a room, open at the front), or `environment`. Name parts by thing (`sofa_seat`, `sofa_arm_l`), because close-ups go by the first word, and `sofa` in the brief also means `sofa_seat`.
+- `checks` in the brief holds sizes to measure: `{"part": "leg_l", "axis": "h", "expect": 0.72, "tol": 0.02}` or `{"measure": ["seat.top", "floor.top"], "axis": "h", "expect": 0.45}`. `tol` is a share, so 0.02 is 2%. Add two or three that your sources give.
 - Do not read engine source. Fetch one topic when you need it: `meshwork docs <topic>`, never `docs all`, with topics `primitives curves modifiers materials kits sockets animation terrain control`.
 
 ## Talking to the user
@@ -65,9 +66,10 @@ def build() -> Scene:
 - Mesh: `.translate(x,y,z)` `.rotate(rx,ry,rz)` `.scale(s)` `MeshData.combine([...])` `csg_subtract(a, *b)`
 - Repeats: `s.add_instances("bolts", [("head", mesh, mat)], [mat4_trs(pos=..., rot=...), ...])`
 - Soft goods: `cushion(w,h,d)` (seat or back, top faces +Y) `pillow(w,h)` (faces +Z) `curtain(w,h)` (hangs down from Y = 0) `drape(path, width=)` (a throw that follows points on a surface). Pair them with `mat_fabric("linen|boucle|knit|velvet|canvas", rgb)`.
-- Finishes: `mat_planks("oak")` for floors. `mat_metal("steel|chrome|brass|...")` `mat_wood("oak")` `mat_leather("tan")` `mat_stone("brick")` take preset names. `mat_paint(name, rgb)` `mat_solid(name, rgb, metallic=, roughness=)` `mat_emissive(name, rgb, strength)` `mat_glass(rgb)` take colours.
+- Finishes: `mat_planks("oak")` for floors. `mat_metal("steel|chrome|brass|...")` `mat_wood("oak")` `mat_leather("tan")` `mat_stone("brick")` take preset names. For old or used things `mat_worn("painted_steel|painted_wood|varnished_wood", rgb, wear=0.4, seed=)` gives chips, rust, and scratches. `mat_paint(name, rgb)` `mat_solid(name, rgb, metallic=, roughness=)` `mat_emissive(name, rgb, strength)` `mat_glass(rgb)` take colours.
 - Artwork: `c = TextureCanvas(w, h, bg=rgb)`, `c.text(u, v, "TEXT", size_px=)`, `c.rect(...)`, `c.to_material(name)`. Coordinates run 0 to 1 from the top left. Put it on `decal_plate(w, h, facing="+z")`, never on a flat `plane()`.
 - Nature: `procedural_oak_tree(season="summer|autumn|blossom")` `procedural_pine_tree()` `procedural_bush()` `grass_tuft()` `procedural_rock()` return pieces: loop `for n, mesh, mat in pieces: s.add(n, mesh, mat)`, or pass them to `add_instances`. Lower `detail=` for forests.
+- Do not animate unless the user asked for it. Asked means they said so: "animate", "a video", "an exploded view", "the lid should open". That a part could move is not a reason: asked for a ship, do not turn its wheel or spin its propeller. When in doubt, deliver a still model with no clips, no shots, and no `s.movable(...)`.
 - Movement, for any model: `s.movable("lid", "lid_*", pivot="hinge")`, then `s.animate("lid", "open", turn=("x", -100), seconds=0.8)`. Also `slide=`, `scale=`, `parent=` for joints, keyframes, paths, bones that bend a part, `s.assemble()` for an exploded view, and video. Read `meshwork docs animation` before you use them, and list the clips in `brief.json` under `clips`. Everything that does not move is joined by material, so do not write your own packing step.
 - Parts meant to interpenetrate: `allow_overlap_with={"other"}` in `s.add`.
 - Everything, instances included, must really touch what holds it: a gap over 5 mm (0.2% of a small scene) fails. Sink parts 1 to 2 mm in. Use `tags={"floating_ok"}` only for things that hover, like birds or falling leaves.

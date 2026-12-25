@@ -607,10 +607,12 @@ def get_tracer() -> PathTracer:
 
 
 def frame_subject(
-    scene: Scene, view: str | Vec3Like, fov: float, aspect: float, focus: str | None = None, margin: float = 1.12
+    scene: Scene, view: str | Vec3Like, fov: float, aspect: float, focus: str | None = None, margin: float = 1.12, box: Any = None
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return `(eye, target)` that fits the bounding box of the scene, or of `focus`, tightly in frame."""
-    if focus:
+    """Return `(eye, target)` that fits the bounding box of the scene, of `focus`, or `box` = (lo, hi) tightly in frame."""
+    if box is not None:
+        lo, hi = (np.asarray(b, dtype=np.float64) for b in box)
+    elif focus:
         parts, groups = scene.match_names(focus.split(".", 1)[0])
         boxes = [scene.parts[n].world_bounds() for n in parts]
         if not boxes and groups:
@@ -646,24 +648,39 @@ def frame_subject(
     return centre + target + d * dist, centre + target
 
 
-def clear_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, aspect: float = 1.6, margin: float = 1.12, from_front: bool = False) -> tuple[np.ndarray, np.ndarray]:
+def clear_view(*args: Any, **kwargs: Any) -> tuple[np.ndarray, np.ndarray]:
+    """`best_view` without the score."""
+    return best_view(*args, **kwargs)[0]
+
+
+def best_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, aspect: float = 1.6, margin: float = 1.12, from_front: bool = False, box: Any = None) -> tuple[tuple[np.ndarray, np.ndarray], float]:
     """Like `frame_subject`, but picks the first camera side from which `focus` is not hidden by something else.
 
-    `from_front` keeps the camera on the open side of a room.
+    `from_front` keeps the camera on the open side of a room. `box` narrows the view to a piece of `focus`.
+    Also returns how much of it is in sight, from 0 to 1.
     """
     parts, _ = scene.match_names(focus.split(".", 1)[0])
-    first = frame_subject(scene, view, fov, aspect, focus, margin)
+    first = frame_subject(scene, view, fov, aspect, focus, margin, box)
     if not parts:
-        return first
+        return first, 1.0
     wanted = set(parts)
     points, corners = [], []
     for name in parts[:: max(len(parts) // 6, 1)][:6]:
-        v = scene.parts[name].world_mesh().vertices
+        m = scene.parts[name].world_mesh()
+        v = m.vertices
+        if box is not None:  # points on the surface, because a long board has no corner in its middle
+            tri = m.vertices[m.faces]
+            v = np.concatenate([tri[:, 0] * a + tri[:, 1] * b + tri[:, 2] * (1 - a - b) for a in (0.1, 0.3, 0.5, 0.7) for b in (0.1, 0.3) if a + b < 1])
+            v = v[np.all((v >= box[0]) & (v <= box[1]), axis=1)]
+            if not len(v):
+                continue
         points += [v[len(v) // 3], v[len(v) * 2 // 3]]
     for name, part in scene.parts.items():
         if name not in wanted and part.mesh.triangle_count:
             m = part.world_mesh()
             corners.append(m.vertices[m.faces])
+    if not points:
+        return first, 1.0
     others = np.concatenate(corners).astype(np.float32) if corners else np.zeros((0, 3, 3), dtype=np.float32)
     a, e1, e2 = others[:, 0], others[:, 1] - others[:, 0], others[:, 2] - others[:, 0]
 
@@ -684,13 +701,15 @@ def clear_view(scene: Scene, focus: str, view: str = "hero", fov: float = 30.0, 
     if not from_front:
         sides[3:3] = ["side", (-1.0, 0.25, 0.1), "rear"]
     for candidate in (view, *(s for s in sides if s != view)):
-        eye, target = frame_subject(scene, candidate, fov, aspect, focus, margin)
+        eye, target = frame_subject(scene, candidate, fov, aspect, focus, margin, box)
         seen = sum(not blocked(eye, p) for p in points) / len(points)
+        if not from_front and blocked(eye, eye + (eye - target) * 50.0):
+            seen *= 0.2  # the camera itself is shut in, so the picture would be dark
         if seen > score + 0.15:
             best, score = (eye, target), seen
         if seen > 0.8:
             break
-    return best
+    return best, max(score, 0.0)
 
 
 def render_photo(

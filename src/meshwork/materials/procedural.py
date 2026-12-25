@@ -45,7 +45,7 @@ def height_to_normal(height: np.ndarray, strength: float = 2.5) -> np.ndarray:
     dx = (along_x + 0.5 * (np.roll(along_x, -1, axis=0) + np.roll(along_x, 1, axis=0))) * half
     dy = (along_y + 0.5 * (np.roll(along_y, -1, axis=1) + np.roll(along_y, 1, axis=1))) * half
     nx = -dx
-    ny = -dy
+    ny = dy  # rows run down the picture, but green points up (OpenGL and glTF)
     nz = np.ones_like(h)
     inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-12)
     rgb = np.stack([nx * inv_len * 0.5 + 0.5, ny * inv_len * 0.5 + 0.5, nz * inv_len * 0.5 + 0.5], axis=-1)
@@ -100,6 +100,8 @@ def _wood_layers(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndar
     albedo = (c1 * (1.0 - dark[..., None]) + c2 * dark[..., None]) * (1.0 - 0.45 * pores[..., None])
     r_map = np.clip(rough + 0.10 * dark + 0.22 * pores - 0.05, 0.2, 0.95)
     height = 0.5 - 0.20 * ring + 0.10 * fibre - 0.5 * pores
+    if params.get("grain") == "x":
+        albedo, r_map, height = albedo.swapaxes(0, 1), r_map.T, height.T
     return _to_u8_rgb(albedo), _pack_mr(r_map, np.zeros_like(r_map)), height
 
 
@@ -363,7 +365,70 @@ def _gen_planks(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarr
     return _to_u8_rgb(albedo), _pack_mr(rmap, np.zeros_like(rmap)), height_to_normal(0.5 - 0.35 * groove - 0.10 * height, strength=1.2)
 
 
+def _gen_worn(size: int, params: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """An old finish: ragged chips and scratches down to rust, bare metal, or wood, with faded and dirty patches."""
+    u, v = _grid(size)
+    color = np.array(params["color"], dtype=np.float64)
+    kind, wear, seed = params["kind"], float(params["wear"]), int(params["seed"])
+    rough = float(params["roughness"])
+
+    def noise(freq: float, octaves: int, k: int) -> np.ndarray:
+        return _tileable_fbm(u, v, freq, octaves, seed + k)
+
+    def step(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
+        t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    def top(x: np.ndarray, share: float) -> float:  # the level that the highest `share` of the surface exceeds
+        return float(np.quantile(x[::4, ::4], 1.0 - min(max(share, 0.0), 0.98)))
+
+    patches, fine = noise(3, 4, 1), noise(24, 4, 2)
+    chips = 0.55 * patches + 0.75 * noise(9, 5, 3) + 0.22 * fine
+    edge = top(chips, 0.30 * wear)
+    bare = step(chips, edge, edge + 0.025) if kind != "varnished_wood" else step(chips, edge - 0.06, edge + 0.22)  # varnish wears thin, paint flakes
+    halo = step(chips, edge - 0.10, edge + 0.01)
+    # Thin scratches in two directions, each only along a part of its length
+    cuts = np.zeros_like(u)
+    for k, (a, b) in enumerate(((u, v), (v, u))):
+        line = _streaks(a, b, 90, 3, seed + 40 + k)
+        where = noise(5, 2, 50 + k)
+        cuts = np.maximum(cuts, step(line, top(line, 0.02 + 0.03 * wear), top(line, 0.004)) * step(where, top(where, 0.45 * wear), top(where, 0.1 * wear)))
+    faded = noise(4, 3, 7)[..., None]
+    dirt = step(noise(5, 4, 9), 0.05, 0.45)[..., None] * (0.15 + 0.4 * wear)
+    grain = np.zeros_like(u)
+
+    if kind == "painted_steel":
+        rust_mix = np.clip(0.5 + 1.3 * noise(18, 5, 11), 0, 1)[..., None]
+        under = np.array([0.20, 0.10, 0.06]) * (1 - rust_mix) + np.array([0.47, 0.24, 0.10]) * rust_mix
+        under_rough, under_metal = 0.86, 0.15
+        light = np.array([0.52, 0.52, 0.50])
+        stain, stain_at = np.array([0.42, 0.24, 0.12]), 0.55
+    else:
+        under, wood_mr, _ = _wood_layers(size, {"light": [0.66, 0.52, 0.36], "dark": [0.42, 0.30, 0.19], "rings": 11.0, "roughness": 0.78, "seed": seed, "grain": params["grain"]})
+        under = np.asarray(under, dtype=np.float64)
+        if under.max() > 1.5:
+            under = under / 255.0
+        grain = under @ np.array([0.3, 0.59, 0.11])
+        grain = (grain - grain.mean()) / max(float(np.ptp(grain)), 1e-6)
+        under_rough, under_metal = 0.80, 0.0
+        light = np.array([0.74, 0.62, 0.46])
+        stain, stain_at = np.array([0.20, 0.13, 0.08]), 0.25 if kind == "painted_wood" else 0.0
+    coat = np.broadcast_to(color, (size, size, 3)) * (1.0 + 0.16 * faded)
+    if kind == "varnished_wood":  # the finish is clear, so the grain shows through it
+        coat = coat * (1.0 + 0.75 * np.clip(grain, -0.35, 0.5)[..., None])
+    coat = coat * (1 - dirt) + coat * np.array([0.55, 0.50, 0.42]) * dirt
+    ring = (halo * (1 - bare) * stain_at)[..., None]
+    albedo = coat * (1 - ring) + stain * ring
+    albedo = albedo * (1 - bare[..., None]) + under * bare[..., None]
+    mark = (cuts * (1 - bare) * 0.7)[..., None]
+    albedo = albedo * (1 - mark) + light * mark
+    r_map = (rough + 0.12 * faded[..., 0] + 0.15 * dirt[..., 0]) * (1 - bare) + under_rough * bare
+    height = 0.5 - 0.35 * bare + 0.05 * fine * bare - 0.15 * cuts + 0.08 * grain
+    return _to_u8_rgb(albedo), _pack_mr(r_map, under_metal * bare), height_to_normal(height, strength=2.2)
+
+
 _GENERATORS = {
+    "worn": _gen_worn,
     "fabric": _gen_fabric,
     "planks": _gen_planks,
     "wood": _gen_wood,

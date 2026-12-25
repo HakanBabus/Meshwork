@@ -186,6 +186,7 @@ def critique_scene(scene: Scene, waive: dict[str, str] | None = None) -> CraftRe
 
     notes: list[CraftNote] = []
     tiers = [0, 0, 0]
+    coarse: set[str] = set()  # canvases already reported
     for name, mesh, mat, scale, copies in items:
         shape = _analyse(mesh, scale, diag)
         size = mesh.size * scale
@@ -204,6 +205,15 @@ def critique_scene(scene: Scene, waive: dict[str, str] | None = None) -> CraftRe
                 notes.append(CraftNote("TEXTURE_SCALE", name, 4, f"texture repeats every {period:.2g} m on a {longest:.2g} m part. Use tiling=({want:.0f}, {want:.0f})."))
             elif period < longest / 80.0:
                 notes.append(CraftNote("TEXTURE_SCALE", name, 4, f"texture repeats {longest / period:.0f} times and turns to noise. Lower tiling."))
+
+        if mat.custom_textures is not None and mat.name not in coarse and mesh.uv_mode in ("box", "planar_y"):
+            rows, cols = mat.custom_textures[0].shape[:2]
+            real = (1.0 / max(mesh.uv_scale, 1e-9) * scale,) * 2 if mesh.uv_mode == "box" else (size[0] / mesh.uv_scale, size[2] / mesh.uv_scale)
+            pixel = max(real[0] / mat.uv_tiling[0] / cols, real[1] / mat.uv_tiling[1] / rows)
+            if pixel > diag / 1100.0 and longest > 0.15 * diag and np.ptp(mat.custom_textures[0].reshape(-1, 3), axis=0).max() > 24:
+                coarse.add(mat.name)
+                how = "One canvas covers 1 x 1 m here, whatever its shape. " if mesh.uv_mode == "box" else ""
+                notes.append(CraftNote("TEXTURE_SCALE", name, 6, f"canvas '{mat.name}': its pixels are {pixel * 1000:.2g} mm wide and will show as blocks. {how}Use a larger canvas, or a built-in finish such as mat_worn or mat_wood."))
 
     medium_gap, small_gap = max(4 - tiers[1], 0), max(12 - tiers[2], 0)
     if medium_gap:

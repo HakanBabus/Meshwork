@@ -27,7 +27,8 @@ Primitives:
   decal_plate(width, height, thickness=0.0015, facing="+z"|"-z"|"+y"|"-y"|"+x"|"-x")  # Watertight upright non-mirrored screens/logos/signs! Centered at origin; front face at +t/2.
 MeshData fluent ops:
   .translate(x,y,z) .rotate(rx,ry,rz) .scale(sx,sy,sz) .transform(mat4) .mirror("x"|"y"|"z") .center("xyz") .ground(0.0)
-  .with_crease(deg) .with_uv("box"|"planar_y"|"cylindrical"|"preserve", scale=1.0) .with_socket(name, origin, normal, tangent)
+  .with_crease(deg) .with_uv("box"|"planar_y"|"cylindrical"|"preserve", scale=1.0)  # box: the texture repeats every metre on each face; planar_y: one picture fitted to the part, seen from above, left = -X, bottom = +Z, folded over the sides
+  .with_socket(name, origin, normal, tangent)
   .fix_winding() .repair(force_manifold=False) .topology_stats() | MeshData.combine([m1, m2, ...])
 4x4 Matrix helpers (top-level imports):
   mat4_trs(pos=(0,0,0), rot=(0,0,0), scale=1.0) | mat4_translate | mat4_rotate_x/y/z/euler | mat4_scale | mat4_identity | mat4_from_frame
@@ -68,12 +69,16 @@ Preset Procedural Materials (1st arg is PRESET NAME string, NOT RGB!):
 Custom Named Color Materials (1st arg `name`, 2nd arg `color=(r,g,b)` in 0..1):
   mat_solid(name="solid", color=(r,g,b), metallic=0.0, roughness=0.5, alpha=1.0, emissive=(0,0,0), double_sided=False)
   mat_paint(name="paint", color=(r,g,b), roughness=0.22, metallic=0.12)
+Old and used surfaces (do not draw rust or chips by hand):
+  mat_worn(kind="painted_steel"|"painted_wood"|"varnished_wood", color=(r,g,b), wear=0.4, roughness=0.5, tiling=(1,1), seed=7)  # wear 0..1; 0.2 used, 0.5 old, 0.8 ruined. Vary seed per part.
+  mat_wood and mat_worn take grain="x" so that the grain runs along X, as on a long table or bench.
   mat_emissive(name="emissive", color=(r,g,b), strength=1.0)
 Direct-Color Materials (1st arg `color=(r,g,b)` in 0..1):
   mat_rubber(color=(0.1,0.1,0.11)) | mat_glass(color=(0.94,0.975,0.97), alpha=0.42, ior=1.5) | mat_water(color=(0.11,0.36,0.48), alpha=0.78) | mat_string(color=(0.88,0.9,0.38))
 Custom 2D PBR TextureCanvas (NORMALIZED [0..1] UV coords: u=0 left..1 right, v=0 TOP..1 BOTTOM!):
   c = TextureCanvas(width=1024, height=512, bg=(0.1,0.2,0.4))
-  c.rect(u0, v0, u1, v1, fill=..., outline=..., line_px=2) | .line(u0, v0, u1, v1, color, width_px=3) | .ellipse(...) | .arc(...)
+  c.rect(u0, v0, u1, v1, fill=..., outline=..., line_px=2) | .line(u0, v0, u1, v1, color, width_px=3)
+  c.ellipse(u0, v0, u1, v1, fill=, outline=, width_px=3) | .arc(u0, v0, u1, v1, start_deg, end_deg, color, width_px=3)  # both take the corners of a box; colours are opaque RGB
   c.text(u, v, "LABEL", color=(1,1,1), size_px=36, anchor="mm") | .add_micro_grain(strength=0.05)
   mat = c.to_material(name="sign", roughness=0.5, metallic=0.0, emissive=(0,0,0), bump_strength=0.0)
 Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home, away, score, clock, banner), make_led_ribbon_material(text, bg, accent), mat_from_textures(...)""",
@@ -103,14 +108,14 @@ Built-in canvases: make_football_pitch_material(), make_scoreboard_material(home
   Hardware instancing with per-instance colors. Build transforms with `mat4_trs(pos, rot, scale)`:
   `scene.add_instances("seats", [("seat", seat_m, mat_solid("seat",(1,1,1),roughness=0.32))], [mat4_trs((x,y,z),(0,yaw,0),1.0), ...], colors=[(r,g,b,1.0), ...])`""",
     "animation": """ANIMATION: any model, one system. Clips go into the GLB (Blender, engines, three.js) and play in model.html.
-Build the model at rest first. Then name what moves, then say how. Angles in degrees, metres, seconds; axes are world axes at rest.
+Only when the user asked for movement. A part that could move is not a reason; most models ship still. Build the model at rest first. Then name what moves, then say how. Angles in degrees, metres, seconds; axes are world axes at rest.
 1. Moving groups (they turn about `pivot`: a part, whose centre is used, or a world point). `parent` makes joints: the forearm rides on the upper arm.
   s.movable("arm", "arm_*", pivot="shoulder") ; s.movable("hand", "hand_*", pivot="wrist", parent="arm")
 2. Moves. Calls with the same clip name play together; `start` delays one.
   s.animate(group, clip, turn=("y", 90)|((x,y,z), deg), slide=(x,y,z), scale=1.2|(x,y,z), seconds=1.0, start=0.0, back=False, arrive=False, ease=None)
     back=True: there and back in `seconds`. arrive=True: begins out there and comes home to rest (fly in, grow from scale=0, roll in).
     ease: soft (default) | even (full turns) | in (falls) | out | spring (overshoots) | bounce
-  s.keyframes(group, clip, [(0, {}), (0.4, {"turn": ("y", 30)}), (1, {"slide": (0, .1, 0), "scale": 1.1})], ease="soft")  # poses from rest
+  s.keyframes(group, clip, [(0, {}), (0.4, {"turn": ("y", 30)}), (1, {"slide": (0, .1, 0), "scale": 1.1})], ease="soft")  # seconds, pose from rest
   s.follow_path(group, clip, curve, seconds=3, front=(0,0,1)|None, ease="soft")  # the pivot runs on a Curve3D in world space
   s.assemble(clip="assemble", patterns="*", spread=0.8, seconds=2.5, arrive=True)  # one line: exploded view, parts fly in
   End a clip name in `-loop` when it repeats. Rolling wheel: degrees = 360 * distance / (2 * pi * radius), same seconds and ease as the slide.
@@ -120,7 +125,7 @@ Build the model at rest first. Then name what moves, then say how. Angles in deg
   for i, j in enumerate(joints): s.animate(j, "wag-loop", turn=("y", 15), start=0.08 * i, seconds=0.8, back=True)
   Hang rigid things on a joint with s.movable("bell", "bell", pivot=..., parent=joints[-1]). Not covered: face shapes, muscle, cloth physics.
 Checks: `s.audit()` plays every clip. MOTION_HIT: a part cuts into another on the way. MOTION_LOOSE: it leaves what holds it (tag `floating_ok` if meant).
-Look: `meshwork photo model.py -o check.png --pose open` (widest point) or `--pose open@0.4`. In code: s.posed("open", 0.4).
+Look: `meshwork photo model.py -o check.png --pose open` (widest point) or `--pose open@0.4`. In code: s.posed("open", 0.4). The number is seconds. `photo` also takes --eye x y z --target x y z.
 Video, when asked for one (any size, 9:16 for phones). Shots play in order:
   s.shot(3, view="hero"|eye=,target=, focus="part_*", move="still|orbit|push_in|pull_out|rise|drift", amount=, path=[(eye,target),...], play="open"|{"open": 0.5},
          follow=False, fov=30, zoom=1, fstop=None, lighting=None, caption="", caption_at="bottom|middle|top", fade_in=0, fade_out=0, hide=None)

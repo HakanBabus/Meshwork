@@ -113,8 +113,14 @@ def test_wrong_films_are_refused_before_rendering(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("wide", [False, True])
 @pytest.mark.parametrize("size", [(1080, 1920), (1920, 1080), (120, 214)])
-def test_captions_fit_the_picture(size):
+def test_captions_fit_the_picture(size, wide, monkeypatch):
+    if wide:  # fonts differ between systems, so also try letters that are 40% wider
+        from meshwork.render import film
+
+        load = film._load_font
+        monkeypatch.setattr(film, "_load_font", lambda px: load(round(px * 1.4)))
     layer = _caption("Işığı gören çiçek: a rather long line that has to be broken\nsecond", "bottom", size)
     x0, y0, x1, y1 = layer.getchannel("A").getbbox()
     assert x0 > 0.03 * size[0] and x1 < 0.97 * size[0] and y0 > 0.5 * size[1] and y1 < 0.97 * size[1]

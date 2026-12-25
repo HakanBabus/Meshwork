@@ -101,7 +101,11 @@ def _caption(text: str, spot: str, size: tuple[int, int]) -> Image.Image:
         lines: list[str] = []
         for block in text.split("\n"):
             line = ""
-            for word in block.split():
+            words = block.split()
+            if px <= 5:  # as small as it gets, so a word that is still too wide is broken
+                fit = max(int(0.82 * w / max(draw.textlength("M", font=font), 1.0)), 1)
+                words = [word[i : i + fit] for word in words for i in range(0, len(word), fit)] if any(draw.textlength(x, font=font) > 0.86 * w for x in words) else words
+            for word in words:
                 longer = f"{line} {word}".strip()
                 if line and draw.textlength(longer, font=font) > 0.82 * w:
                     lines.append(line)

@@ -56,7 +56,7 @@ From a clone, with your own path in place of `/path/to/meshwork`:
 
 | Tool | Role |
 | :--- | :--- |
-| `forge` | Start here for a finished model. Checks one build folder and returns the single next step, until it ships. |
+| `forge` | Start here for a finished model. Checks one build folder and returns the single next step, until it ships. `fast=true` reviews with quick previews on slow computers. |
 | `scene_run` | Run a `replace` or incremental `patch` script with scene rollback on errors and a compact audit. Prints come back in the result. Pass `strict: true` to also reject audit warnings before committing the scene. |
 | `scene_inspect` | Dense spatial telemetry (`summary`, `audit`, `contacts`, `part`, `instances`, `region`, `raycast`, `sockets`, `measure`) |
 | `scene_render` | Sub-second GPU PBR / `part_id` / `wireframe` / `xray` / `closeup` / `isolate` / `catalog` / `slice` / `minimap` / `hero` / `camera` / `tour` / `photo` (path traced) PNG sheets |

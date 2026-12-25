@@ -11,7 +11,7 @@ One command drives the whole job. Run it, do the single `NEXT:` step it prints, 
 uvx -q --from git+https://github.com/HakanBabus/Meshwork meshwork forge output/my_model
 ```
 
-This works in any folder and needs only `git` and [uv](https://docs.astral.sh/uv/getting-started/installation/). Below, `meshwork` stands for that whole command up to `forge`. Inside a clone of the repository it is `uv run -q meshwork`. With the Meshwork MCP server, call its `forge` tool instead. If rendering fails, run `meshwork doctor`.
+This works in any folder and needs only `git` and [uv](https://docs.astral.sh/uv/getting-started/installation/). Below, `meshwork` stands for that whole command up to `forge`. Inside a clone of the repository it is `uv run -q meshwork`. With the Meshwork MCP server, call its `forge` tool instead. If rendering fails, run `meshwork doctor`. On a slow computer, or when the user wants quick rounds, add `--fast` to every run: `evidence.png` is then a quick preview, and only the final `hero.png` is path traced.
 
 | Gate | What it checks |
 | :-- | :-- |

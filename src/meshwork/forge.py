@@ -370,7 +370,7 @@ def _evidence(scene: Scene, brief: dict[str, Any], root: Path, path: Path) -> st
             label += " (HIDDEN: check it with hide=)"
         shots.append(cam)
         labels.append(label)
-    if supports_path_tracing():
+    if supports_path_tracing() and not brief.get("_fast"):
         images, kind = get_tracer().render(scene, shots, (w, h), 24, lighting, bounces=6), "path traced"
         images += [get_tracer().render(p, [c], (w, h), 24, lighting, bounces=6)[0] for p, c in zip(posed, cameras)]
     else:
@@ -433,8 +433,11 @@ def explain(exc: BaseException, source: str | Path | None = None, code: str = ""
     return [*lines, f"{type(exc).__name__}: {message}", *_api_hint(exc)]
 
 
-def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
-    """Advance a build one step. Returns `(exit_code, message)`; 0 means shipped, 1 means there is a NEXT step."""
+def run_forge(directory: str | Path, ship: bool = True, fast: bool = False) -> tuple[int, str]:
+    """Advance a build one step. Returns `(exit_code, message)`; 0 means shipped, 1 means there is a NEXT step.
+
+    `fast` draws `evidence.png` with the preview renderer. The final `hero.png` is path traced either way.
+    """
     from . import load_scene_script
 
     root = Path(directory)
@@ -522,17 +525,18 @@ def run_forge(directory: str | Path, ship: bool = True) -> tuple[int, str]:
         if len(same) == len(weak):
             return stop("look", [f"you called {', '.join(same[:4])} the weakest, but it is unchanged"], "improve that first: shape, proportions, material, or detail.")
     look = [digest, brief["lighting"], brief["kind"], brief["closeup"], brief.get("camera")]
-    if state.get("evidence") != digest or state.get("look", look) != look or not sheet.exists():
+    redo = state.get("fast", False) and not fast and review.get("digest") != digest  # a preview nobody judged yet: draw it properly
+    if state.get("evidence") != digest or state.get("look", look) != look or redo or not sheet.exists():
         shots = _plan_shots(scene, brief, state.get("seen", []))
-        _evidence(scene, {**brief, "_shots": shots}, root, sheet)
+        _evidence(scene, {**brief, "_shots": shots, "_fast": fast}, root, sheet)
         state["seen"] = sorted({*state.get("seen", []), *(f.split("_")[0].rstrip("*") for _, f in shots if f)})
-        state["evidence"], state["look"], state["parts"] = digest, look, _part_hashes(scene)
+        state["evidence"], state["look"], state["parts"], state["fast"] = digest, look, _part_hashes(scene), fast
         state_p.write_text(json.dumps(state), encoding="utf-8")
     if review.get("digest") != digest:
         return stop(
             "look",
             [f"{sheet} is waiting for review (digest {digest}, round {len(state['rounds']) + 1})"],
-            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.' + ("" if state["rounds"] else _unchecked(brief)) + advice,
+            f'open evidence.png, judge every tile as if a stranger made it, and write review.json: {{"digest": "{digest}", "findings": ["what is wrong and where", ...], "weakest": ["part name", ...], "verdict": "iterate" or "ship"}}.' + ("\nNOTE: this is a fast preview. Judge shape, proportions, and placement; glass, reflections, and light show only in hero.png." if state.get("fast") else "") + ("" if state["rounds"] else _unchecked(brief)) + advice,
         )
     if digest not in state["rounds"]:
         if not state["rounds"] and len(findings) < 3:

@@ -203,7 +203,7 @@ def cmd_critique(args: argparse.Namespace) -> int:
 
 
 def cmd_forge(args: argparse.Namespace) -> int:
-    code, message = run_forge(args.directory, ship=not args.check)
+    code, message = run_forge(args.directory, ship=not args.check, fast=args.fast)
     print(message)
     return code
 
@@ -312,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf = sub.add_parser("forge", help="Guided build: checks brief, spec, mesh, craft, and review, then ships")
     pf.add_argument("directory", help="Build folder (created on first run)")
     pf.add_argument("--check", action="store_true", help="Run the gates without exporting")
+    pf.add_argument("--fast", action="store_true", help="Draw evidence.png with the preview renderer, for slow computers. The final hero.png stays path traced")
     pf.set_defaults(func=cmd_forge)
 
     ph = sub.add_parser("photo", help="Path-trace a finished image (OpenGL 4.3)")

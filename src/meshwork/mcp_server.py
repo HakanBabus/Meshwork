@@ -450,9 +450,9 @@ async def scene_docs(topic: str = "overview") -> str:
 
 
 @mcp.tool()
-async def forge(directory: str) -> str:
-    """Start here for a finished model. Checks one build folder gate by gate and returns the single NEXT step. Call until SHIPPED."""
-    return (await _run(lambda: run_forge(directory)[1]))
+async def forge(directory: str, fast: bool = False) -> str:
+    """Start here for a finished model. Checks one build folder gate by gate and returns the single NEXT step. Call until SHIPPED. `fast` reviews with quick previews, for slow computers."""
+    return (await _run(lambda: run_forge(directory, fast=fast)[1]))
 
 
 def main() -> None:

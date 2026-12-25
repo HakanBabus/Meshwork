@@ -67,7 +67,7 @@ A two-level BVH is built in NumPy and traced in an OpenGL 4.3 compute shader. In
 - **Image:** 2x2 supersampling, a variance-guided a-trous denoiser, AgX tone mapping, then downscaling. Averaging after the tone curve keeps bright edges smooth.
 - **Stability:** the first sample measures GPU time per tile, and later samples pick a tile size from it. Windows kills any GPU job longer than about two seconds.
 
-Without OpenGL 4.3, `forge` falls back to the raster renderer.
+Without OpenGL 4.3, `forge` falls back to the raster renderer. `forge --fast` uses it for the review rounds by choice, and still path traces the final `hero.png`.
 
 ### Motion and film
 

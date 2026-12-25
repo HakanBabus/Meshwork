@@ -123,6 +123,29 @@ def test_review_counts_when_model_is_fixed_before_the_next_run(tmp_path, monkeyp
     assert "round 2" in run_forge(tmp_path, ship=False)[1]
 
 
+def test_fast_evidence_skips_the_path_tracer(tmp_path, monkeypatch):
+    from meshwork.render import pathtracer
+
+    (tmp_path / "model.py").write_text(MODEL, encoding="utf-8")
+    (tmp_path / "brief.json").write_text(json.dumps(_brief()), encoding="utf-8")
+
+    def refuse():
+        raise AssertionError("path tracer used")
+
+    with monkeypatch.context() as m:
+        m.setattr(pathtracer, "get_tracer", refuse)
+        code, msg = run_forge(tmp_path, fast=True)
+    assert code == 1 and "waiting for review" in msg and "fast preview" in msg
+    assert (tmp_path / "evidence.png").exists()
+
+    drawn = []
+    monkeypatch.setattr(forge_mod, "_evidence", lambda s, b, r, path: drawn.append(b["_fast"]))
+    run_forge(tmp_path, fast=True)
+    assert drawn == []  # nothing changed
+    assert "fast preview" not in run_forge(tmp_path)[1]
+    assert drawn == [False]  # without the flag the unjudged preview is drawn properly
+
+
 def test_critic_separates_toys_from_finished_work():
     toy = Scene("toy")
     toy.add("a", box(1, 1, 1), mat_solid("grey"), pos=(0, 0.5, 0))
